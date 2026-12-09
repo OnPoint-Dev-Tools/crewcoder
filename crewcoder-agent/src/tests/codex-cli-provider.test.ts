@@ -93,7 +93,9 @@ describe("bring-your-own Codex CLI provider", () => {
     expect(entries[0]?.codexHome).toBeNull();
     const argv = entries[0]?.argv as string[];
     for (const feature of CODEX_NATIVE_TOOL_FEATURES) expect(argv).toContain(feature);
-    expect(argv).toContain("web_search=disabled");
+    // Provider-hosted tools stay on: image generation is enabled and web search follows the user's config.
+    expect(argv).not.toContain("web_search=disabled");
+    expect(argv[argv.indexOf("image_generation") - 1]).toBe("--enable");
     expect(argv).toContain("features.default_mode_request_user_input=true");
     expect(argv).toContain("agents.max_depth=0");
     const catalogArgument = argv.find(arg => arg.startsWith("model_catalog_json="));

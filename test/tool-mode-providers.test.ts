@@ -95,7 +95,7 @@ describe("Claude tool mode", () => {
 
   it("disables native file tools in CrewCoder mode", async () => {
     await runClaudeAgentSdkProvider(request("crewcoder"));
-    expect(queryMock.mock.calls[0][0].options.tools).toEqual(["AskUserQuestion"]);
+    expect(queryMock.mock.calls[0][0].options.tools).toEqual(["WebSearch", "WebFetch", "AskUserQuestion"]);
     expect(await queryMock.mock.calls[0][0].options.canUseTool("Bash", {})).toMatchObject({behavior:"deny"});
   });
 
@@ -142,7 +142,7 @@ describe("Claude tool mode", () => {
     const input = request("native");
     input.modelInput!.useProviderNativeFileTools = false;
     await runClaudeAgentSdkProvider(input);
-    expect(queryMock.mock.calls[0][0].options.tools).toEqual(["AskUserQuestion"]);
+    expect(queryMock.mock.calls[0][0].options.tools).toEqual(["WebSearch", "WebFetch", "AskUserQuestion"]);
   });
 
   it("refuses to claim OS sandboxing for Claude native tools", async () => {

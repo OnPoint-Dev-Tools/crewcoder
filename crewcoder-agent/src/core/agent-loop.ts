@@ -703,7 +703,7 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
           async onProviderToolEnd(result) {
             // The tool counts as running until its diff snapshot and events are done: that is CrewCoder time, not generation.
             try {
-              const message: ToolResultMessage = { role: "toolResult", toolCallId: result.toolCallId, toolName: result.toolName, content: [{ type: "text", text: result.text }], isError: result.isError, timestamp: Date.now() };
+              const message: ToolResultMessage = { role: "toolResult", toolCallId: result.toolCallId, toolName: result.toolName, content: [{ type: "text", text: result.text }], isError: result.isError, timestamp: Date.now(), ...(result.generatedImages?.length ? { details: { generatedImages: result.generatedImages } } : {}) };
               recordCrewcoderInspection(crewcoderWorkflow, message, providerToolArgs.get(result.toolCallId) ?? {});
               providerToolArgs.delete(result.toolCallId);
               const baseline = providerDiffBaselines.get(result.toolCallId);

@@ -17,17 +17,20 @@ import { codexHostedModelCatalog } from "./codex-hosted-model-catalog.js";
 import { answerCodexMcpElicitation } from "./codex-mcp-elicitation.js";
 import { answerCodexUserInput } from "./codex-user-input.js";
 import { CODEX_IMAGE_READ_GUIDANCE, codexToolResult } from "./codex-tool-images.js";
+import { codexImageGenerationResult } from "./codex-image-generation.js";
 
 import { CodexProgress } from "./codex-progress.js";
 
 const require = createRequire(import.meta.url);
 const SESSION_PREFIX = "codex-thread-v1";
+const CODEX_IMAGE_GENERATION_TOOL = "Codex image generation";
 const CREWCODER_TOOL_GUIDANCE = [
   "CrewCoder tool execution and approvals:",
   "Native apply_patch is omitted from this session's tool registry. Use the supplied CrewCoder edit, write, or edit_transaction tools for changes.",
   "The read-only sandbox and approval_policy: never describe Codex native tools only. CrewCoder dynamic tools execute outside that native sandbox through the CrewCoder harness and its approval policy.",
   "Use the supplied CrewCoder tools for workspace actions, including edits and writes. Workspace editing is available under every CrewCoder approval policy; the harness requests permission when required. Full access allows those edits automatically.",
   "In code mode, call the supplied tools through tools (for example, await tools.edit(...) or await tools.write(...) when offered). Do not use native apply_patch or native shell tools as an alternative.",
+  "Provider-hosted image generation and web search remain available when your Codex configuration enables them. Generated images are delivered to the host automatically; use CrewCoder tools if you need to reference them in workspace files.",
   "Do not infer that CrewCoder tools are read-only or claim workspace edits are blocked from the native sandbox notice. Attempt the appropriate supplied tool for authorized work and report a restriction only if its result establishes one. Respect actual tool denials, host scope restrictions, plan gates, and cancellations."
 ].join("\n");
 
@@ -440,6 +443,11 @@ async function runAppServerTurn(input: ProviderRunInput, signal: AbortSignal | u
         await input.stream?.onProviderToolStart?.({ type: "toolCall", id: params.item.id, name: "Codex file change", arguments: { changes: params.item.changes } });
       } else if (method === "item/completed" && isRecord(params.item) && params.item.type === "fileChange" && typeof params.item.id === "string") {
         await input.stream?.onProviderToolEnd?.({ toolCallId: params.item.id, toolName: "Codex file change", text: formatCodexFileChangeResult(params.item), isError: params.item.status !== "completed" });
+      } else if (method === "item/started" && isRecord(params.item) && params.item.type === "imageGeneration" && typeof params.item.id === "string") {
+        await input.stream?.onProviderToolStart?.({ type: "toolCall", id: params.item.id, name: CODEX_IMAGE_GENERATION_TOOL, arguments: {} });
+      } else if (method === "item/completed" && isRecord(params.item) && params.item.type === "imageGeneration" && typeof params.item.id === "string") {
+        const generated = await codexImageGenerationResult(params.item);
+        await input.stream?.onProviderToolEnd?.({ toolCallId: params.item.id, toolName: CODEX_IMAGE_GENERATION_TOOL, text: generated.text, isError: generated.isError, generatedImages: generated.images });
       } else if (method === "item/agentMessage/delta" && typeof params.delta === "string") {
         const itemId = typeof params.itemId === "string" ? params.itemId : "";
         // Commentary is public assistant dialogue; hosts must see it before a following tool dispatch.
@@ -459,7 +467,7 @@ async function runAppServerTurn(input: ProviderRunInput, signal: AbortSignal | u
         }
       }
       if (method === "item/completed" && isRecord(params.item) && [
-        "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "imageView"
+        "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "imageView", "imageGeneration"
       ].includes(String(params.item.type))) await deliverFollowUps();
     };
 

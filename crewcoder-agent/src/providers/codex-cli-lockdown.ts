@@ -7,12 +7,20 @@ import { spawn } from "node:child_process";
  */
 export const CODEX_NATIVE_TOOL_FEATURES = [
   "shell_tool", "unified_exec", "view_image", "browser_use", "computer_use", "apps", "plugins",
-  "multi_agent", "image_generation", "sleep_tool", "goals", "tool_suggest", "skill_search",
+  "multi_agent", "sleep_tool", "goals", "tool_suggest", "skill_search",
   // User hooks run shell commands on session and tool events.
   "hooks"
   // Code mode stays on: code_mode_only models (gpt-5.6, gpt-6) reach dynamic tools only
   // through it, and its runtime has no require, process, fetch, or import.
 ] as const;
+
+/**
+ * Provider-hosted tools stay available under the lockdown: they run on the provider's
+ * servers and never touch the workspace, shell or host, so custody is not weakened.
+ * Generated images land in CODEX_HOME and are relayed to the host as tool output.
+ * Web search follows the user's own Codex `web_search` setting.
+ */
+export const CODEX_PROVIDER_HOSTED_FEATURES = ["image_generation"] as const;
 
 const MCP_LIST_TIMEOUT_MS = 20_000;
 const MCP_LIST_OUTPUT_LIMIT = 256_000;
@@ -36,7 +44,7 @@ export function codexHostedToolsOnlyArgs(mcpServers: readonly CodexMcpServer[]):
     : `command=${JSON.stringify(process.execPath)}`},enabled=false}`).join(",");
   return [
     ...CODEX_NATIVE_TOOL_FEATURES.flatMap((feature) => ["--disable", feature]),
-    "-c", "web_search=disabled",
+    ...CODEX_PROVIDER_HOSTED_FEATURES.flatMap((feature) => ["--enable", feature]),
     // Code mode still exposes multi_agent_v1 spawn tools after `--disable multi_agent`.
     "-c", "agents.max_depth=0",
     // An empty table does not clear inherited servers: enumerate every discovered name.

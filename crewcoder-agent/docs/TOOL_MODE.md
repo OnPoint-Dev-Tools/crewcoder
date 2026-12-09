@@ -130,6 +130,17 @@ Generic process, model-command and nested ACP providers cannot enforce CrewCoder
 tool ownership, so new CrewCoder-tool sessions reject these transports before
 spawning. Pre-setting sessions retain their prior transport behavior.
 
+## Provider-hosted tools
+
+Tools that run on the provider's own servers stay available in both modes, because they never act on the workspace, shell or host:
+
+- Codex: image generation (always enabled) and web search (follows the user's Codex `web_search` setting).
+- Claude: `WebSearch` and `WebFetch`, allowed without a permission prompt.
+
+Generated images are relayed to ACP hosts as image content. See [Codex CLI provider](CODEX_CLI_PROVIDER.md#hosted-tools-only-lockdown).
+
+ACP hosts can request a tool mode with `initialize._meta["crewcoder/toolMode"]` (`"native"` or `"crewcoder"`). The agent advertises support in its own `initialize._meta["crewcoder/toolMode"]`. Host custody still wins: a virtual filesystem or hosted-text-only session always uses CrewCoder tools, so a host that wants native execution must also send `crewcode/virtualFilesystem: false`.
+
 ## Host policy and specialized modes
 
 Host policy takes precedence over this preference. Hosted-only sessions, virtual

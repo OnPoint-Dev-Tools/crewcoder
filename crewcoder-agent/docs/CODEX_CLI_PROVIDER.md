@@ -131,12 +131,15 @@ If the app-server cannot start, the turn fails with the cause. It never falls ba
 
 ## Hosted-tools-only lockdown
 
+Provider-hosted tools (image generation and web search) stay available under the lockdown. A completed `imageGeneration` item is reported as a `Codex image generation` tool call. Its `savedPath`, or inline base64 spooled to `<CrewCoder cache>/codex-generated-images/`, is kept as a path in the session record, and ACP hosts receive the pixels as an `image` content block on the finished `tool_call_update`.
+
 When `toolMode: crewcoder` is selected, or `useProviderNativeFileTools: false` enforces ACP virtual-filesystem or Supervisor custody, only CrewCoder's dynamic tools may act. The launch adds:
 
 | Control | Why |
 | --- | --- |
-| `--disable` for `shell_tool`, `unified_exec`, `view_image`, `browser_use`, `computer_use`, `apps`, `plugins`, `multi_agent`, `image_generation`, `sleep_tool`, `goals`, `tool_suggest`, `skill_search`, `hooks` | Removes native tools and user hook commands |
-| `-c web_search=disabled` | Removes native web search |
+| `--disable` for `shell_tool`, `unified_exec`, `view_image`, `browser_use`, `computer_use`, `apps`, `plugins`, `multi_agent`, `sleep_tool`, `goals`, `tool_suggest`, `skill_search`, `hooks` | Removes native tools and user hook commands |
+| `--enable image_generation` | Keeps provider-hosted image generation. It runs on OpenAI's servers and never touches the workspace, so custody is unchanged |
+| No `web_search` override | Web search is provider-hosted and follows the user's own Codex `web_search` setting |
 | `-c agents.max_depth=0` | Code mode still exposes `multi_agent_v1` spawn tools after `--disable multi_agent` |
 | `-c mcp_servers={name={command=... or url=...,enabled=false},...}` | Complete inert entries disable every name discovered by `codex mcp list --json` in the session folder, covering global, plugin and trusted project servers. HTTP entries retain an HTTP transport with an inert URL; stdio/plugin-only entries use a placeholder command. No real endpoint or credentials are copied into arguments. An empty table does not clear inherited servers |
 | Thread `sandbox: read-only`, turn `sandboxPolicy: readOnly`, `approvalPolicy: never` | Backstop for anything the flags cannot remove, such as `apply_patch` on Codex 0.154 |

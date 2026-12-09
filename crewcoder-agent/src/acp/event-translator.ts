@@ -9,7 +9,9 @@
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 import type { AgentEvent } from "../core/events.js";
 import type { ToolResultMessage } from "../core/messages.js";
+import { pathToFileURL } from "node:url";
 import { toolKind, toolLocations, toolTitle } from "./tool-kind.js";
+import { encodeGeneratedImages, type GeneratedImage } from "../providers/codex-image-generation.js";
 
 export type SessionUpdate = SessionNotification["update"];
 
@@ -122,6 +124,28 @@ export function translateEvent(event: AgentEvent): CrewCoderSessionUpdate | unde
   }
 
   return undefined;
+}
+
+/**
+ * Appends provider-generated image pixels to a finished tool update. Encoded here, at the
+ * ACP boundary, so session records keep paths and remote hosts still receive the image.
+ */
+export async function withGeneratedImages(update: CrewCoderSessionUpdate | undefined, event: AgentEvent): Promise<CrewCoderSessionUpdate | undefined> {
+  if (!update || event.type !== "tool_execution_end" || update.sessionUpdate !== "tool_call_update") return update;
+  const images = generatedImagesOf(event.result);
+  if (!images.length) return update;
+  const encoded = await encodeGeneratedImages(images);
+  if (!encoded.length) return update;
+  return {
+    ...update,
+    content: [...(update.content ?? []), ...encoded.map(({ data, mimeType, path }) => ({ type: "content" as const, content: { type: "image" as const, data, mimeType, uri: pathToFileURL(path).href } }))]
+  };
+}
+
+function generatedImagesOf(result: ToolResultMessage): GeneratedImage[] {
+  const images = result.details?.generatedImages;
+  if (!Array.isArray(images)) return [];
+  return images.filter((image): image is GeneratedImage => Boolean(image) && typeof image === "object" && typeof image.path === "string" && typeof image.mimeType === "string");
 }
 
 function resultText(result: ToolResultMessage): string {

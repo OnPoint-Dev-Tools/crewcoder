@@ -12,6 +12,15 @@ describe("Codex disabled MCP transport overrides", () => {
     expect(args).toContain("shell_tool");
   });
 
+  it("keeps provider-hosted image generation and web search while locking native execution", () => {
+    const args = codexHostedToolsOnlyArgs([]);
+    const disabled = args.flatMap((arg, index) => args[index - 1] === "--disable" ? [arg] : []);
+    expect(disabled).toEqual(expect.arrayContaining(["shell_tool", "unified_exec", "computer_use", "browser_use", "multi_agent", "hooks"]));
+    expect(disabled).not.toContain("image_generation");
+    expect(args[args.indexOf("image_generation") - 1]).toBe("--enable");
+    expect(args.some(arg => arg.startsWith("web_search="))).toBe(false);
+  });
+
   it("does not insert an empty table or accept override injection", () => {
     expect(codexHostedToolsOnlyArgs([]).some(arg => arg.startsWith("mcp_servers="))).toBe(false);
     expect(() => codexHostedToolsOnlyArgs([{ name: "bad,enabled=true", transport: "stdio" }])).toThrow("cannot be disabled safely");

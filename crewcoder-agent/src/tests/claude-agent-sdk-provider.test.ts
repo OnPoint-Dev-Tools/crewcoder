@@ -106,7 +106,7 @@ describe("Claude Agent SDK provider", () => {
     const options = queryMock.mock.calls[0][0].options;
     expect(options.settingSources).toEqual(["project"]);
     expect(options.skills).toEqual([]);
-    expect(options.tools).toEqual(["Read", "Grep", "Glob", "AskUserQuestion"]);
+    expect(options.tools).toEqual(["Read", "Grep", "Glob", "WebSearch", "WebFetch", "AskUserQuestion"]);
     expect(options.additionalDirectories).toEqual(expect.arrayContaining([path.resolve("/shared")]));
     expect(options.systemPrompt).toMatchObject({ preset: "claude_code", append: "CrewCoder system" });
     expect(options.strictMcpConfig).toBe(true);
@@ -315,7 +315,7 @@ describe("Claude Agent SDK provider", () => {
       stream: { executeTool: vi.fn() }
     });
     const options = queryMock.mock.calls[0][0].options;
-    expect(options.tools).toEqual(["AskUserQuestion"]);
+    expect(options.tools).toEqual(["WebSearch", "WebFetch", "AskUserQuestion"]);
     expect(options.mcpServers.crewcoder.options.tools.map((entry: { name: string }) => entry.name)).toEqual(["read", "grep"]);
   });
 

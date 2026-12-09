@@ -45,7 +45,8 @@ import { resolveModel } from "../providers/model-registry.js";
 import { listProviders } from "../providers/provider-registry.js";
 import { listProviderModelIds } from "../providers/model-resolution.js";
 import { createClientTextFileHost, virtualFilesystemFromMeta } from "./client-files.js";
-import { translateEvent, type SessionUpdate } from "./event-translator.js";
+import { translateEvent, withGeneratedImages, type SessionUpdate } from "./event-translator.js";
+import { isToolMode, type ToolMode } from "../core/tool-mode.js";
 import { toolKind, toolLocations, toolTitle } from "./tool-kind.js";
 import { hostedTextTools } from "./hosted-text-tools.js";
 import { ARTIFACT_TOOL_NAMES, CREWCODER_ARTIFACTS_META, artifactMethod, createArtifactTools } from "./artifacts.js";
@@ -164,6 +165,8 @@ export class CrewCoderAcpAgent implements Agent {
   private clientCapabilities: ClientCapabilities | undefined;
   private virtualFilesystem = false;
   private clientQuestions = false;
+  /** Host-requested tool mode; virtual-filesystem and hosted-text-only custody still force CrewCoder tools. */
+  private requestedToolMode: ToolMode | undefined;
   /** Tools the user chose "always allow" for, per session. */
   private readonly alwaysAllow = new Map<string, Set<string>>();
   private readonly alwaysReject = new Map<string, Set<string>>();
@@ -178,6 +181,8 @@ export class CrewCoderAcpAgent implements Agent {
     // every read/write to decide between the client filesystem and local disk.
     this.clientCapabilities = params.clientCapabilities;
     this.virtualFilesystem = virtualFilesystemFromMeta(params._meta);
+    const requestedToolMode = params._meta?.["crewcoder/toolMode"];
+    this.requestedToolMode = isToolMode(requestedToolMode) ? requestedToolMode : undefined;
     const questions = params._meta?.["crewcoder/questions"];
     this.clientQuestions = Boolean(questions && typeof questions === "object" && "version" in questions && questions.version === 1);
     return {
@@ -201,7 +206,8 @@ export class CrewCoderAcpAgent implements Agent {
         "crewcoder/sessionToolPolicy": { method: "session/set_tool_policy", version: 1, policies: ["hosted-text-only"] },
         "crewcoder/clientTools": CREWCODER_CLIENT_TOOLS_META,
         "crewcoder/artifacts": CREWCODER_ARTIFACTS_META,
-        "crewcoder/questions": CREWCODER_QUESTIONS_META
+        "crewcoder/questions": CREWCODER_QUESTIONS_META,
+        "crewcoder/toolMode": { version: 1, modes: ["crewcoder", "native"] }
       }
     };
   }
@@ -456,7 +462,7 @@ export class CrewCoderAcpAgent implements Agent {
         return;
       }
       if (event.type === "tool_execution_start") session.announced.add(event.toolCallId);
-      const update = translateEvent(event);
+      const update = await withGeneratedImages(translateEvent(event), event);
       // ACP v1 has no standard compaction lifecycle update. CrewCoder's additive
       // namespaced kind is intentionally passed through for capable clients;
       // clients that only know the standard union ignore the unknown kind.
@@ -487,6 +493,7 @@ export class CrewCoderAcpAgent implements Agent {
       signal: abort.signal,
       textFiles: createClientTextFileHost(this.conn, session.sessionId, this.clientCapabilities),
       virtualFilesystem: session.hostedTextOnly || session.virtualFilesystem,
+      ...(this.requestedToolMode && !session.hostedTextOnly ? { toolMode: this.requestedToolMode } : {}),
       additionalTools: [
         ...(session.hostedTextOnly ? [] : createArtifactTools(this.conn, session.sessionId)),
         ...clientHostedTools(this.conn, session.sessionId, session.clientTools ?? [])

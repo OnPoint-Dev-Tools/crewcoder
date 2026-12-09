@@ -32,7 +32,8 @@ export type ModelStreamCallbacks = {
   deliverFollowUps?(deliver: (messages: readonly string[]) => Promise<void> | void): Promise<void>;
   executeTool?(call: ToolCallPart): Promise<ToolResultMessage>;
   onProviderToolStart?(call: ToolCallPart): Promise<void> | void;
-  onProviderToolEnd?(result: { toolCallId: string; toolName: string; text: string; isError: boolean }): Promise<void> | void;
+  /** `generatedImages` are provider-hosted outputs (for example Codex image generation) saved to local disk. */
+  onProviderToolEnd?(result: { toolCallId: string; toolName: string; text: string; isError: boolean; generatedImages?: Array<{ path: string; mimeType: string }> }): Promise<void> | void;
   requestQuestion?(input: ModelQuestion): Promise<string | undefined>;
 };
 export interface ModelClient {

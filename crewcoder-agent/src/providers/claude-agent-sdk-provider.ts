@@ -11,6 +11,8 @@ import { mergeSkillCatalogDirectories } from "../skills/filesystem/loader.js";
 import { resolveClaudeExecutable } from "./claude-executable.js";
 
 const NATIVE_FILE_TOOLS = ["Read", "Grep", "Glob"];
+/** Web research never touches the workspace or shell, so it stays on even under CrewCoder tool custody. */
+export const CLAUDE_PROVIDER_HOSTED_TOOLS = ["WebSearch", "WebFetch"];
 const CREWCODER_NATIVE_FILE_EQUIVALENTS = new Set(["read", "grep", "listFiles"]);
 const CLAUDE_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"] as const);
 
@@ -29,7 +31,7 @@ export async function runClaudeAgentSdkProvider(input: ProviderRunInput, signal?
   const startedNativeToolIds = new Set<string>();
   const streamBlockTypes = new Map<number, string>();
   const nativeFileTools = modelInput.useProviderNativeFileTools === false || modelInput.toolMode === "crewcoder" ? [] : NATIVE_FILE_TOOLS;
-  const nativeTools = [...nativeFileTools, "AskUserQuestion"];
+  const nativeTools = [...nativeFileTools, ...CLAUDE_PROVIDER_HOSTED_TOOLS, "AskUserQuestion"];
   const mcpTools = modelInput.availableTools
     .filter((definition) => nativeFileTools.length === 0 || !CREWCODER_NATIVE_FILE_EQUIVALENTS.has(definition.name))
     .map((definition) => tool(
@@ -54,7 +56,7 @@ export async function runClaudeAgentSdkProvider(input: ProviderRunInput, signal?
 
   const canUseTool: CanUseTool = async (toolName, toolInput) => {
     if (!isAskUserQuestion(toolName)) {
-      if (toolName.startsWith("mcp__crewcoder__") || nativeFileTools.includes(toolName)) return { behavior: "allow", updatedInput: toolInput };
+      if (toolName.startsWith("mcp__crewcoder__") || nativeFileTools.includes(toolName) || CLAUDE_PROVIDER_HOSTED_TOOLS.includes(toolName)) return { behavior: "allow", updatedInput: toolInput };
       if (!nativeMode) return { behavior: "deny", message: "Native coding tools are disabled by CrewCoder tool policy" };
       if (signal?.aborted) return { behavior: "deny", message: "Run cancelled" };
       if (modelInput.approvalMode === "full-access") return { behavior: "allow", updatedInput: toolInput };
