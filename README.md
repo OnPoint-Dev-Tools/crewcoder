@@ -24,10 +24,6 @@ This directory is an npm-workspaces monorepo for the CrewCoder Packages. The roo
 
 **CrewCoder is an extensible, security-conscious coding-agent platform designed for interactive development, multi-worker orchestration, durable sessions, detached goals, and remote execution. Can also be used for the CrewCode ecosystem.**
 
-## Screenshots
-
-The OpenTUI terminal UI that bare `crewcoder` opens (Node.js 26.4+, slate theme). These were captured from the real UI replaying a scripted demo session; regenerate them with `npm run screenshots` ([how](scripts/screenshots/README.md)).
-
 **Welcome screen.** Each new session opens on the CrewCoder wordmark, with the provider, model, and workspace under the composer.
 
 <img src="assets/screenshots/opentui-welcome.png" alt="CrewCoder OpenTUI welcome screen with the CrewCoder wordmark, the Ask CrewCoder composer, and the provider, model, and workspace line" width="820" />
