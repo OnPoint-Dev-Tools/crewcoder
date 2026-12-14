@@ -29,7 +29,7 @@ const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,128}$/;
 
 export type CodexMcpServer = { name: string; transport: "stdio" | "http" };
 
-export function codexHostedToolsOnlyArgs(mcpServers: readonly CodexMcpServer[]): string[] {
+export function codexHostedToolsOnlyArgs(mcpServers: readonly CodexMcpServer[], governed = false): string[] {
   for (const { name, transport } of mcpServers) {
     if (!MCP_SERVER_NAME.test(name)) throw new Error(`Codex MCP server name ${JSON.stringify(name)} cannot be disabled safely`);
     if (transport !== "stdio" && transport !== "http") throw new Error(`Invalid Codex MCP transport for ${name}`);
@@ -43,7 +43,9 @@ export function codexHostedToolsOnlyArgs(mcpServers: readonly CodexMcpServer[]):
     ? 'url="http://127.0.0.1:9"'
     : `command=${JSON.stringify(process.execPath)}`},enabled=false}`).join(",");
   return [
-    ...CODEX_NATIVE_TOOL_FEATURES.flatMap((feature) => ["--disable", feature]),
+    ...CODEX_NATIVE_TOOL_FEATURES.flatMap((feature) => [
+      governed && (feature === "shell_tool" || feature === "unified_exec") ? "--enable" : "--disable", feature
+    ]),
     ...CODEX_PROVIDER_HOSTED_FEATURES.flatMap((feature) => ["--enable", feature]),
     // Code mode still exposes multi_agent_v1 spawn tools after `--disable multi_agent`.
     "-c", "agents.max_depth=0",

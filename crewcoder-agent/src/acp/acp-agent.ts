@@ -45,6 +45,7 @@ import { resolveModel } from "../providers/model-registry.js";
 import { listProviders } from "../providers/provider-registry.js";
 import { listProviderModelIds } from "../providers/model-resolution.js";
 import { createClientTextFileHost, virtualFilesystemFromMeta } from "./client-files.js";
+import { cacheAcpImages } from "../core/acp-image-cache.js";
 import { translateEvent, withGeneratedImages, type SessionUpdate } from "./event-translator.js";
 import { isToolMode, type ToolMode } from "../core/tool-mode.js";
 import { toolKind, toolLocations, toolTitle } from "./tool-kind.js";
@@ -85,7 +86,7 @@ type AcpSession = {
   /** Tool call ids already announced to the client, to avoid duplicate rows. */
   announced: Set<string>;
   /** Instructions queued by session/follow_up while the agent loop is active. */
-  followUpSignal: { messages: string[] };
+  followUpSignal: NonNullable<import("../core/agent-loop.js").AgentLoopOptions["followUpSignal"]>;
   providerQuestionSequence: number;
   /**
    * Host-supplied system prompt from `session/set_system_prompt`. Held in
@@ -165,6 +166,7 @@ export class CrewCoderAcpAgent implements Agent {
   private clientCapabilities: ClientCapabilities | undefined;
   private virtualFilesystem = false;
   private clientQuestions = false;
+  private nativeMateGovernance = false;
   /** Host-requested tool mode; virtual-filesystem and hosted-text-only custody still force CrewCoder tools. */
   private requestedToolMode: ToolMode | undefined;
   /** Tools the user chose "always allow" for, per session. */
@@ -185,14 +187,14 @@ export class CrewCoderAcpAgent implements Agent {
     this.requestedToolMode = isToolMode(requestedToolMode) ? requestedToolMode : undefined;
     const questions = params._meta?.["crewcoder/questions"];
     this.clientQuestions = Boolean(questions && typeof questions === "object" && "version" in questions && questions.version === 1);
+    const governance = params._meta?.["nativemate/governance"];
+    this.nativeMateGovernance = this.clientQuestions && Boolean(governance && typeof governance === "object" && "version" in governance && governance.version === 1);
     return {
       protocolVersion: Math.min(params.protocolVersion ?? PROTOCOL_VERSION, PROTOCOL_VERSION),
       agentCapabilities: {
         loadSession: true,
         promptCapabilities: {
-          // CrewCoder takes images as on-disk paths, not inline base64, so the
-          // ACP image block is not supported yet.
-          image: false,
+          image: true,
           audio: false,
           embeddedContext: false
         }
@@ -207,6 +209,7 @@ export class CrewCoderAcpAgent implements Agent {
         "crewcoder/clientTools": CREWCODER_CLIENT_TOOLS_META,
         "crewcoder/artifacts": CREWCODER_ARTIFACTS_META,
         "crewcoder/questions": CREWCODER_QUESTIONS_META,
+        ...(this.nativeMateGovernance ? { "crewcoder/nativePermissions": { version: 1 } } : {}),
         "crewcoder/toolMode": { version: 1, modes: ["crewcoder", "native"] }
       }
     };
@@ -324,7 +327,11 @@ export class CrewCoderAcpAgent implements Agent {
       const message = typeof params.message === "string" ? params.message.trim() : "";
       if (!message) throw RequestError.invalidParams({ reason: "message is required" });
       if (!session.abort) throw RequestError.invalidParams({ reason: "session is not running" });
-      session.followUpSignal.messages.push(message);
+      const active = session.abort;
+      const blocks = Array.isArray(params.images) ? params.images : [];
+      const images = await promptImagePaths(session, blocks);
+      if (session.abort !== active || active.signal.aborted) throw RequestError.invalidParams({ reason: "session is no longer running" });
+      session.followUpSignal.messages.push(images.length ? { text: message, images } : message);
       return { queued: true };
     }
 
@@ -445,8 +452,9 @@ export class CrewCoderAcpAgent implements Agent {
 
   async prompt(params: PromptRequest): Promise<PromptResponse> {
     const session = this.session(params.sessionId);
-    const prompt = promptText(params.prompt);
-    if (!prompt) throw RequestError.invalidParams({ reason: "Prompt contained no text content" });
+    const text = promptText(params.prompt);
+    if (!text && !params.prompt.some(block => block.type === "image")) throw RequestError.invalidParams({ reason: "Prompt contained no text or images" });
+    const prompt = text || "See attached images.";
 
     if (session.abort) throw RequestError.invalidParams({ reason: "Session already has an active prompt" });
     await this.enforceHostedProvider(session);
@@ -472,11 +480,23 @@ export class CrewCoderAcpAgent implements Agent {
     const contextWindow = (await resolveModel(session.providerId, session.model))?.metadata?.contextWindow;
     // Decided per turn because the provider can change between turns; a backend that reads the file itself must not see it twice.
     const policy = session.instructionPolicy ?? DEFAULT_INSTRUCTION_POLICY;
-    const activeProvider = session.projectInstructions?.length || policy.globalInstructions ? await findProvider(session.providerId) : undefined;
-    const projectInstructions = session.projectInstructions?.length
-      ? selectHostProjectInstructions(session.projectInstructions, nativelyLoadedInstructionFiles(activeProvider, session.cwd))
+    const activeProvider = session.projectInstructions?.length || policy.globalInstructions || session.clientTools?.length
+      ? (await listProviders({ discoverModels: false })).find(provider => provider.id === session.providerId)
       : undefined;
-    const globalInstructions = policy.globalInstructions ? buildGlobalInstructions(nativelyLoadedGlobalSources(activeProvider)) : undefined;
+    const governance = params._meta?.["nativemate/governance"];
+    const nativeGovernance = this.nativeMateGovernance && !session.hostedTextOnly && !this.options.heuristic
+      && session.mode === "general" && session.approvalMode !== "sandboxed"
+      && session.clientTools?.some(tool => tool.name === "crew_api_read")
+      && governance && typeof governance === "object" && "writesBlocked" in governance && typeof governance.writesBlocked === "boolean"
+      ? { writesBlocked: governance.writesBlocked }
+      : undefined;
+    // Governed provider processes rely on the host prompt for project instructions.
+    const loadsNativeInstructions = !nativeGovernance
+      || (activeProvider?.runtime !== "claude-agent-sdk" && activeProvider?.runtime !== "openai-codex-responses");
+    const projectInstructions = session.projectInstructions?.length
+      ? selectHostProjectInstructions(session.projectInstructions, loadsNativeInstructions ? nativelyLoadedInstructionFiles(activeProvider, session.cwd) : new Set())
+      : undefined;
+    const globalInstructions = policy.globalInstructions ? buildGlobalInstructions(nativelyLoadedGlobalSources(loadsNativeInstructions ? activeProvider : undefined)) : undefined;
     const loopOptions = {
       providerId: session.providerId,
       model: session.model,
@@ -493,10 +513,12 @@ export class CrewCoderAcpAgent implements Agent {
       signal: abort.signal,
       textFiles: createClientTextFileHost(this.conn, session.sessionId, this.clientCapabilities),
       virtualFilesystem: session.hostedTextOnly || session.virtualFilesystem,
-      ...(this.requestedToolMode && !session.hostedTextOnly ? { toolMode: this.requestedToolMode } : {}),
+      ...(nativeGovernance ? { toolMode: "native" as const, nativeGovernance }
+        : this.requestedToolMode && !session.hostedTextOnly ? { toolMode: this.requestedToolMode } : {}),
       additionalTools: [
         ...(session.hostedTextOnly ? [] : createArtifactTools(this.conn, session.sessionId)),
-        ...clientHostedTools(this.conn, session.sessionId, session.clientTools ?? [])
+        ...clientHostedTools(this.conn, session.sessionId, session.clientTools ?? [], !session.hostedTextOnly
+          && (activeProvider?.runtime === "claude-agent-sdk" || activeProvider?.runtime === "openai-codex-responses"))
       ],
       ...(session.hostedTextOnly ? {
         tools: hostedTextTools(createClientTextFileHost(this.conn, session.sessionId, this.clientCapabilities)),
@@ -510,14 +532,16 @@ export class CrewCoderAcpAgent implements Agent {
 
     let result: AgentLoopResult;
     try {
+      const images = await promptImagePaths(session, params.prompt);
       result = session.started
-        ? await runAgentLoopContinue({ sessionId: session.sessionId, prompt, mode: session.hostedTextOnly ? "general" : session.mode, cwd: session.cwd, externalDirectories: session.externalDirectories }, loopOptions)
+        ? await runAgentLoopContinue({ sessionId: session.sessionId, prompt, images, mode: session.hostedTextOnly ? "general" : session.mode, cwd: session.cwd, externalDirectories: session.externalDirectories }, loopOptions)
         : await runAgentLoop(
-            { prompt, requestedMode: session.hostedTextOnly ? "general" : session.mode, cwd: session.cwd, externalDirectories: session.externalDirectories },
+            { prompt, images, requestedMode: session.hostedTextOnly ? "general" : session.mode, cwd: session.cwd, externalDirectories: session.externalDirectories },
             { ...loopOptions, sessionId: session.sessionId }
           );
     } catch (error) {
       if (session.cancelled) return { stopReason: "cancelled" };
+      if (error instanceof RequestError) throw error;
       throw RequestError.internalError({ message: (error as Error).message });
     } finally {
       session.abort = undefined;
@@ -609,6 +633,7 @@ export class CrewCoderAcpAgent implements Agent {
   }
 
   private async resolveProviderQuestion(session: AcpSession, question: ModelQuestion): Promise<string | undefined> {
+    if (question.nativePermission && !this.nativeMateGovernance) return undefined;
     if (this.clientQuestions) {
       const requestId = `provider_question_${session.sessionId}_${(++session.providerQuestionSequence).toString(36)}`;
       return requestProviderQuestion(this.conn, session.sessionId, requestId, question, session.abort?.signal);
@@ -720,6 +745,17 @@ export function providerPermissionChoices(options: NonNullable<ModelQuestion["op
       value: option.value
     };
   });
+}
+
+async function promptImagePaths(session: AcpSession, blocks: readonly unknown[]): Promise<string[]> {
+  if (session.hostedTextOnly && blocks.some(block => block !== null && typeof block === "object" && "type" in block && block.type === "image")) {
+    throw RequestError.invalidParams({ reason: "Hosted text-only sessions cannot receive images" });
+  }
+  try {
+    return (await cacheAcpImages(session.sessionId, blocks)).map(image => image.path);
+  } catch (error) {
+    throw RequestError.invalidParams({ reason: error instanceof Error ? error.message : "Invalid image attachment" });
+  }
 }
 
 function promptText(blocks: ContentBlock[]): string {

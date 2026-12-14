@@ -191,6 +191,66 @@ it("negotiates provider questions over the real ACP wire including free-text ans
   expect(answer).toBe("Use the small change");
 });
 
+it.each([true, false])("gates NativeMate permissions on the negotiated ACP capability (%s)", async (negotiated) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "crewcoder-nativemate-wire-"));
+  const payload = { provider: "claude", tool: "Read", kind: "read", cwd, paths: [path.join(cwd, "note.txt")] } as const;
+  let answer: string | undefined;
+  const conn = connect({ approvalMode: "full-access", maxIterations: 1, modelClient: { async complete(_input, _signal, stream) {
+    answer = await stream?.requestQuestion?.({ title: "Read?", kind: "permission",
+      nativePermission: { ...payload, paths: [...payload.paths] }, options: [{ label: "Allow once", value: "allow" }] });
+    return assistantText("done");
+  } } });
+  await conn.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+    protocolVersion: 1, clientInfo: { name: "NativeMate", version: "test" }, clientCapabilities: {},
+    _meta: { "crewcoder/questions": { version: 1 }, ...(negotiated ? { "nativemate/governance": { version: 1 } } : {}) }
+  } });
+  const init = (await conn.awaitResponse(1)).response.result as { _meta: Record<string, unknown> };
+  expect(init._meta["crewcoder/nativePermissions"]).toEqual(negotiated ? { version: 1 } : undefined);
+  await conn.send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd, mcpServers: [] } });
+  const sessionId = ((await conn.awaitResponse(2)).response.result as { sessionId: string }).sessionId;
+  await conn.send({ jsonrpc: "2.0", id: 3, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "Test" }] } });
+  if (negotiated) {
+    let question: Record<string, unknown>;
+    do { question = await conn.next(); } while (question.method !== "_crewcoder/request_question");
+    expect(question.params).toMatchObject({ kind: "permission", nativePermission: payload });
+    await conn.send({ jsonrpc: "2.0", id: question.id, result: { cancelled: false, value: "allow" } });
+  }
+  expect((await conn.awaitResponse(3)).response.error).toBeUndefined();
+  expect(answer).toBe(negotiated ? "allow" : undefined);
+});
+
+it("delivers and resumes ACP image prompts using cached bytes", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "crewcoder-image-wire-"));
+  const previousHome = process.env.CREWCODER_HOME;
+  process.env.CREWCODER_HOME = path.join(cwd, "private");
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kv1sAAAAASUVORK5CYII=";
+  try {
+    const model = recordingModelClient();
+    const { send, awaitResponse } = connect({ modelClient: model, maxIterations: 1 });
+    await send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
+    await awaitResponse(1);
+    await send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd, mcpServers: [] } });
+    const sessionId = ((await awaitResponse(2)).response.result as { sessionId: string }).sessionId;
+    for (const id of [3, 4, 5]) {
+      await send({ jsonrpc: "2.0", id, method: "session/prompt", params: {
+        sessionId, prompt: [{ type: "image", data, mimeType: id === 4 ? "image/jpeg" : "image/png" }]
+      } });
+      expect(Boolean((await awaitResponse(id)).response.error)).toBe(id === 4);
+    }
+    expect(model.inputs).toHaveLength(2);
+    for (const input of model.inputs) {
+      const image = input.messages.at(-1)?.content.find(part => part.type === "image");
+      if (image?.type !== "image") throw new Error("Model input did not contain an image");
+      expect(image.mime).toBe("image/png");
+      expect(fs.readFileSync(image.path).toString("base64")).toBe(data);
+      expect(path.relative(process.env.CREWCODER_HOME!, image.path)).toMatch(/^cache/);
+    }
+  } finally {
+    if (previousHome === undefined) delete process.env.CREWCODER_HOME;
+    else process.env.CREWCODER_HOME = previousHome;
+  }
+});
+
 function connect(options: AcpAgentOptions) {
   const toServer = new TransformStream<Uint8Array, Uint8Array>();
   const toClient = new TransformStream<Uint8Array, Uint8Array>();
@@ -524,15 +584,14 @@ describe("acp server", () => {
     expect(result.protocolVersion).toBe(1);
     const capabilities = result.agentCapabilities as Record<string, unknown>;
     expect(capabilities.loadSession).toBe(true);
-    // CrewCoder takes images as on-disk paths, so the ACP image block stays off.
-    expect((capabilities.promptCapabilities as Record<string, unknown>).image).toBe(false);
+    expect((capabilities.promptCapabilities as Record<string, unknown>).image).toBe(true);
     expect(result._meta).toEqual({
       "crewcoder/sessionCompact": { method: "session/compact", preview: true, editedSummary: true },
       "crewcoder/sessionSystemPrompt": { method: "session/set_system_prompt", maxChars: CLIENT_SYSTEM_PROMPT_MAX_CHARS, persisted: false },
       "crewcoder/projectInstructions": { method: "session/set_project_instructions", version: 1, files: ["AGENTS.md"], maxChars: HOST_PROJECT_INSTRUCTIONS_MAX_CHARS, persisted: false },
       "crewcoder/instructionPolicy": { method: "session/set_instruction_policy", version: 1, globalSources: ["codex-agents", "claude-md"], persisted: false },
       "crewcoder/sessionToolPolicy": { method: "session/set_tool_policy", version: 1, policies: ["hosted-text-only"] },
-      "crewcoder/clientTools": { method: "session/set_client_tools", callMethod: "crewcoder/client_tool/call", version: 1, maxTools: 32 },
+      "crewcoder/clientTools": { method: "session/set_client_tools", callMethod: "crewcoder/client_tool/call", version: 1, maxTools: 32, imageResults: true },
       "crewcoder/artifacts": CREWCODER_ARTIFACTS_META,
       "crewcoder/questions": { version: 1, method: "_crewcoder/request_question" },
       "crewcoder/toolMode": { version: 1, modes: ["crewcoder", "native"] }

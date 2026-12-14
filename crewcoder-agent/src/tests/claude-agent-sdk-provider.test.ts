@@ -57,6 +57,31 @@ describe("Claude Agent SDK provider", () => {
     expect(deliverFollowUps).toHaveBeenCalledOnce();
   });
 
+  it("sends reads, edits and Bash to NativeMate even in CrewCoder Full access", async () => {
+    queryMock.mockReturnValue({ async *[Symbol.asyncIterator]() { yield { type: "result", subtype: "success", result: "ok" }; } });
+    const requestQuestion = vi.fn()
+      .mockResolvedValueOnce("allow")
+      .mockResolvedValueOnce("deny")
+      .mockResolvedValueOnce("deny");
+    await runClaudeAgentSdkProvider({
+      provider, prompt: "work", cwd: "/repo",
+      modelInput: { systemPrompt: "system", messages: [], availableTools: [], toolMode: "native",
+        approvalMode: "full-access", nativeGovernance: { writesBlocked: true } },
+      stream: { executeTool: vi.fn(), requestQuestion }
+    });
+    const options = queryMock.mock.calls[0][0].options;
+    expect(options.permissionPrompts).toBe("host");
+    expect(options.settings.permissions.ask).toEqual(expect.arrayContaining(["Read", "Edit", "Bash"]));
+    expect(await options.canUseTool("Read", { file_path: "notes.txt" })).toMatchObject({ behavior: "allow" });
+    expect(await options.canUseTool("Edit", { file_path: "notes.txt" })).toMatchObject({ behavior: "deny" });
+    expect(await options.canUseTool("Bash", { command: "ls" })).toMatchObject({ behavior: "deny" });
+    expect(requestQuestion.mock.calls.map(([question]) => question.nativePermission)).toEqual([
+      { provider: "claude", tool: "Read", kind: "read", cwd: "/repo", paths: [path.resolve("/repo", "notes.txt")] },
+      { provider: "claude", tool: "Edit", kind: "write", cwd: "/repo", paths: [path.resolve("/repo", "notes.txt")] },
+      { provider: "claude", tool: "Bash", kind: "shell", cwd: "/repo", paths: [], command: "ls" }
+    ]);
+  });
+
   it("uses the same installed executable resolver as model discovery", async () => {
     vi.spyOn(claudeExecutable, "resolveClaudeExecutable").mockReturnValue("/installed/claude");
     queryMock.mockReturnValue({ async *[Symbol.asyncIterator]() { yield { type: "result", subtype: "success", result: "ok" }; } });

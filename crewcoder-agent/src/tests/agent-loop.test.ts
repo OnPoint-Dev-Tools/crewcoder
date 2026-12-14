@@ -856,6 +856,31 @@ describe("agent loop", () => {
     }
   });
 
+  it("delivers an image follow-up as the latest message in the next model iteration", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "crewcoder-image-follow-up-"));
+    const image = path.join(cwd, "shot.png");
+    const followUpSignal = { messages: [] as Array<string | { text: string; images: string[] }> };
+    let turns = 0;
+    const modelClient: ModelClient = {
+      async complete(input, _signal, stream) {
+        if (++turns === 1) {
+          followUpSignal.messages.push({ text: "Look at this", images: [image] });
+          const steer = vi.fn();
+          await stream!.deliverFollowUps!(steer);
+          expect(steer).not.toHaveBeenCalled();
+        } else {
+          expect(input.messages.at(-1)?.content).toEqual(expect.arrayContaining([
+            { type: "image", mime: "image/png", path: image }
+          ]));
+        }
+        return assistantText("done");
+      }
+    };
+    await runAgentLoop({ prompt: "start", requestedMode: "general", cwd }, { modelClient, followUpSignal, maxIterations: 2, persistSession: false });
+    expect(turns).toBe(2);
+    expect(followUpSignal.messages).toEqual([]);
+  });
+
   it("delivers follow-ups at provider tool boundaries without starting another turn", async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "crewcoder-loop-"));
     const followUpSignal = { messages: [] as string[] };

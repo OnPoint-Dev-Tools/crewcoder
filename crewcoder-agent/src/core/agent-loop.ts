@@ -23,7 +23,7 @@ import { embeddedCrewCodeDocs, type EmbeddedDoc } from "../knowledge/crewcode-do
 import { embeddedCrewCoderExtensionDocs } from "../knowledge/crewcoder-extension-docs.js";
 import { appendClientSystemPrompt, appendCustomSystemPrompt, buildSystemPrompt } from "./system-prompt.js";
 import { getSystemPrompt } from "./system-prompt-store.js";
-import { createModelClientFromEnv, type ModelClient, type ModelQuestion } from "./model-client.js";
+import { createModelClientFromEnv, type ModelClient, type ModelQuestion, type NativeGovernance } from "./model-client.js";
 import { createSessionId, saveSession, type SessionModelTurn } from "./session-store.js";
 import { assignAssistantHashes } from "./message-hash.js";
 import { decideApproval, type ApprovalMode } from "./approval.js";
@@ -61,6 +61,7 @@ import {
 export type AgentLoopOptions = {
   /** Session tool selection; host custody takes precedence. */
   toolMode?: ToolMode | "legacy";
+  nativeGovernance?: NativeGovernance;
   /** Host policy: only supplied text tools, without extension hooks or local project discovery. */
   hostedToolsOnly?: boolean;
   modelClient?: ModelClient;
@@ -154,7 +155,7 @@ export type AgentLoopOptions = {
    * The loop drains it only at safe points between provider/tool steps so the
    * active provider request is never interrupted.
    */
-  followUpSignal?: { messages: string[] };
+  followUpSignal?: { messages: Array<string | { text: string; images: string[] }> };
   /**
    * Mutable queue for user approval decisions sent through the stdin control
    * channel while a JSON-events run is active.
@@ -251,7 +252,8 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
   let budgetWarningEmitted = typeof tokenBudget === "number" && tokenBudgetStatus(usageSummary, tokenBudget).warningReached;
   let budgetDownshiftRequested = false;
   let budgetExceeded = typeof tokenBudget === "number" && tokenBudgetStatus(usageSummary, tokenBudget).exceeded;
-  const selectedToolMode = resolveToolMode(options.toolMode ?? runtimeConfig.toolMode, { ...options, virtualFilesystem, suppliedTools: options.tools, mode });
+  // A negotiated host policy governs disk tools while the ACP host retains virtual text records.
+  const selectedToolMode = resolveToolMode(options.toolMode ?? runtimeConfig.toolMode, { ...options, virtualFilesystem: virtualFilesystem && !options.nativeGovernance, suppliedTools: options.tools, mode });
   // Inspect runtime metadata without model discovery, credentials or network requests.
   // A custom model client without a provider id has no declared native executor.
   const provider = selectedToolMode === "native" && options.providerId
@@ -260,6 +262,7 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
   const supportsNativeTools = provider?.runtime === "openai-codex-responses"
     || (provider?.runtime === "claude-agent-sdk" && options.approvalMode !== "sandboxed");
   const toolMode = selectedToolMode === "native" && !supportsNativeTools ? "crewcoder" : selectedToolMode;
+  const nativeGovernance = toolMode === "native" ? options.nativeGovernance : undefined;
   const builtInTools = withCrewcoderWorkflowTools(options.tools ?? (toolMode === "native" ? createSpecializedToolRegistry() : createToolRegistry(integrationProfile, mode)), mode);
   // Host-executed tools stay available under the hosted policy: the host, not CrewCoder, authorizes them.
   const tools = options.hostedToolsOnly ? [...builtInTools.filter(tool => tool.name === "read" || tool.name === "write"), ...(options.additionalTools ?? [])] : options.tools
@@ -393,7 +396,7 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
     emit,
     textFiles: options.textFiles,
     crewcoderWorkflow,
-    delegateWorker: !options.hostedToolsOnly && workerDelegationDepth < maxChildWorkerDepth ? async (delegation, signal) => {
+    delegateWorker: !options.hostedToolsOnly && !nativeGovernance && workerDelegationDepth < maxChildWorkerDepth ? async (delegation, signal) => {
       const childPrompt = [
         workerIdentityEnabled && activeWorker ? `Parent worker ${activeWorker.name} delegated this scoped subtask from session ${sessionId}.` : `Parent session ${sessionId} delegated this scoped subtask.`,
         "Return a concise summary of findings/actions for the parent worker.",
@@ -428,16 +431,19 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
   };
 
   let followUpDelivery = Promise.resolve();
-  const drainFollowUps = async (deliver?: (messages: readonly string[]) => Promise<void> | void): Promise<number> => {
+  const drainFollowUps = async (deliver?: (messages: readonly string[]) => Promise<void> | void, includeImages = false): Promise<number> => {
     if (options.signal?.aborted) return 0;
-    const queued = options.followUpSignal?.messages.slice() ?? [];
+    const pending = options.followUpSignal?.messages ?? [];
+    const firstImage = pending.findIndex(message => typeof message !== "string");
+    // Native steering carries text only. An image starts a new model iteration as the latest user input.
+    const queued = pending.slice(0, firstImage < 0 ? pending.length : firstImage + Number(includeImages));
     if (!queued.length) return 0;
-    // Keep ownership until the provider accepts the input. New arrivals remain
-    // behind this snapshot and a rejected steer can fall back to the outer loop.
-    if (deliver) await deliver(queued);
-    options.followUpSignal?.messages.splice(0, queued.length);
-    for (const text of queued) {
-      const followUp = textMessage("user", text);
+    // Keep ownership until the provider accepts the input. New arrivals remain behind this snapshot.
+    if (deliver) await deliver(queued.map(message => typeof message === "string" ? message : message.text));
+    pending.splice(0, queued.length);
+    for (const message of queued) {
+      const text = typeof message === "string" ? message : message.text;
+      const followUp = withImageParts(textMessage("user", text), typeof message === "string" ? [] : message.images);
       followUp.background = ["Follow-up queued during the active run. Treat this as additional user context for the current task."];
       messages.push(followUp);
       if (crewcoderWorkflow) Object.assign(crewcoderWorkflow, applyIncomingUserMessage(crewcoderWorkflow, text));
@@ -629,7 +635,7 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
     for (let iteration = 1; iteration <= maxIterations; iteration++) {
       if (options.signal?.aborted) break;
 
-      await drainFollowUps();
+      await drainFollowUps(undefined, true);
       await emit({ type: "turn_start", iteration });
       if (budgetExceeded && typeof tokenBudget === "number") {
         const status = tokenBudgetStatus(usageSummary, tokenBudget);
@@ -656,7 +662,8 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
           // Provider-native filesystem tools cannot honor a virtual host boundary.
           // A file host may also represent local unsaved buffers, so capability
           // presence alone is not enough to classify the workspace as virtual.
-          useProviderNativeFileTools: !virtualFilesystem,
+          useProviderNativeFileTools: !virtualFilesystem || Boolean(nativeGovernance),
+          ...(nativeGovernance ? { nativeGovernance } : {}),
           toolMode,
           approvalMode,
           // Native-session providers must use the same context policy as the
@@ -806,7 +813,7 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
         await emit({ type: "turn_end", iteration, message: assistant, toolResults: [] });
         await compactAfterCompletedTurn();
         const followUps = await drainFollowUps();
-        if (followUps > 0 && iteration < maxIterations) continue;
+        if ((followUps > 0 || options.followUpSignal?.messages.length) && iteration < maxIterations) continue;
         break;
       }
 
@@ -821,7 +828,7 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
       await emit({ type: "turn_end", iteration, message: assistant, toolResults });
       await persistTurn(iteration);
       const followUps = await drainFollowUps();
-      if (toolResults.some((result) => result.terminate) && followUps === 0) break;
+      if (toolResults.some((result) => result.terminate) && followUps === 0 && !options.followUpSignal?.messages.length) break;
 
       if (stallDetector) {
         for (const call of toolCalls) {

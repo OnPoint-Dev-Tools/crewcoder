@@ -1,13 +1,15 @@
 import type { AgentSideConnection } from "@agentclientprotocol/sdk";
 import type { JsonObjectSchema, JsonSchema, ToolDefinition } from "../core/tool-types.js";
 import { textResult } from "../core/tool-types.js";
+import { cacheAcpImages } from "../core/acp-image-cache.js";
 
 /** Advertised on `initialize._meta` so a host can replace virtual-file command protocols with typed tools. */
 export const CREWCODER_CLIENT_TOOLS_META = {
   method: "session/set_client_tools",
   callMethod: "crewcoder/client_tool/call",
   version: 1,
-  maxTools: 32
+  maxTools: 32,
+  imageResults: true
 } as const;
 
 export type ClientToolDefinition = { name: string; description: string; inputSchema: JsonObjectSchema };
@@ -84,7 +86,7 @@ const resultText = (result: ClientToolCallResult): string => {
  * Tools whose execution belongs to the ACP client. The client is the authority: it checks grants, asks
  * for approval, and audits, so CrewCoder neither approves nor checkpoints these calls itself.
  */
-export function clientHostedTools(conn: AgentSideConnection, sessionId: string, definitions: readonly ClientToolDefinition[]): ToolDefinition[] {
+export function clientHostedTools(conn: AgentSideConnection, sessionId: string, definitions: readonly ClientToolDefinition[], supportsImages = false): ToolDefinition[] {
   return definitions.map((definition) => ({
     name: definition.name,
     description: definition.description,
@@ -100,7 +102,11 @@ export function clientHostedTools(conn: AgentSideConnection, sessionId: string, 
       const result = await conn.request<ClientToolCallResult>(CREWCODER_CLIENT_TOOLS_META.callMethod, { sessionId, name: definition.name, arguments: args });
       const text = resultText(result).slice(0, MAX_RESULT_CHARS);
       if (result.isError === true) throw new Error(text || `${definition.name} failed`);
-      return textResult(text || "(no output)");
+      const content = Array.isArray(result.content) ? result.content : [];
+      if (!content.some(part => part?.type === "image")) return textResult(text || "(no output)");
+      if (!supportsImages) throw new Error("This provider cannot receive image pixels from tool results");
+      const images = await cacheAcpImages(sessionId, content);
+      return textResult(text || "Image pixels are attached.", { images });
     }
   }));
 }

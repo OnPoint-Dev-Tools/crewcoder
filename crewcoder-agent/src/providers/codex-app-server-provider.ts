@@ -223,11 +223,15 @@ export async function runCodexCliProvider(input: ProviderRunInput, signal?: Abor
   const command = process.env.CREWCODER_CODEX_PATH || "codex";
   const hostedToolsOnly = input.modelInput.useProviderNativeFileTools === false || input.modelInput.toolMode === "crewcoder";
   let lockdown: string[] = [];
-  if (hostedToolsOnly) {
+  const governed = Boolean(input.modelInput.nativeGovernance) && !hostedToolsOnly;
+  if (hostedToolsOnly || governed) {
     try {
-      lockdown = codexHostedToolsOnlyArgs(await listCodexMcpServers(command, input.cwd));
-      const catalog = await codexHostedModelCatalog(command, input.cwd, lockdown, input.model, signal);
-      lockdown.push("-c", `model_catalog_json=${JSON.stringify(catalog)}`);
+      lockdown = codexHostedToolsOnlyArgs(await listCodexMcpServers(command, input.cwd), governed);
+      if (governed) lockdown.push("-c", "project_doc_max_bytes=0");
+      else {
+        const catalog = await codexHostedModelCatalog(command, input.cwd, lockdown, input.model, signal);
+        lockdown.push("-c", `model_catalog_json=${JSON.stringify(catalog)}`);
+      }
     }
     catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -347,6 +351,7 @@ async function runAppServerTurn(input: ProviderRunInput, signal: AbortSignal | u
     let turnError: string | undefined;
     let completed = false;
     let activeTurnId: string | undefined;
+    const fileChanges = new Map<string, string[]>();
     let markTurnReady: () => void = () => undefined;
     const turnReady = new Promise<void>((resolve) => { markTurnReady = resolve; });
     let followUpsPublished = Promise.resolve();
@@ -372,6 +377,20 @@ async function runAppServerTurn(input: ProviderRunInput, signal: AbortSignal | u
     rpc.onMessage = async (message) => {
       const method = typeof message.method === "string" ? message.method : "";
       const params = isRecord(message.params) ? message.params : {};
+      if (input.modelInput?.nativeGovernance && method === "item/started" && params.threadId === threadId
+        && isRecord(params.item) && params.item.type === "fileChange" && typeof params.item.id === "string" && Array.isArray(params.item.changes)) {
+        const changes = params.item.changes;
+        const paths: string[] = [];
+        for (const change of changes) {
+          if (!isRecord(change) || typeof change.path !== "string" || !change.path) break;
+          paths.push(change.path);
+          const movePath = isRecord(change.kind) ? change.kind.movePath : undefined;
+          if (typeof movePath === "string" && movePath) paths.push(movePath);
+        }
+        if (changes.every(change => isRecord(change) && typeof change.path === "string" && Boolean(change.path))) {
+          fileChanges.set(params.item.id, paths.map(value => path.resolve(input.cwd, value)));
+        }
+      }
       if ((method === "item/started" || method === "item/completed") && isRecord(params.item) && params.item.type === "agentMessage" && typeof params.item.id === "string" && typeof params.item.phase === "string") messagePhases.set(params.item.id, params.item.phase);
       for (const emission of progress.handle(method, params)) {
         progressPublished = progressPublished.then(async () => { await input.stream?.onThinkingDelta?.(emission.delta, emission.progress); });
@@ -400,22 +419,35 @@ async function runAppServerTurn(input: ProviderRunInput, signal: AbortSignal | u
         const result = input.stream?.executeTool ? await input.stream.executeTool({ type: "toolCall", id: String(params.callId ?? message.id), name, arguments: args }) : undefined;
         await deliverFollowUps();
         rpc.respond(message.id, result
-          ? await codexToolResult(result, input.cwd, input.modelInput?.externalDirectories)
+          ? await codexToolResult(result, input.cwd, input.modelInput?.externalDirectories, input.modelInput?.session?.sessionId)
           : { contentItems: [{ type: "inputText", text: `Tool ${name} is unavailable.` }], success: false });
         return;
       }
       if (message.id !== undefined && (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval")) {
-        rpc.respond(message.id, { decision: hostedToolsOnly ? "decline" : await approvalDecision(params, input) });
+        if (hostedToolsOnly) rpc.respond(message.id, { decision: "decline" });
+        else if (input.modelInput?.nativeGovernance) {
+          const controller = new AbortController();
+          openQuestions.set(message.id, controller);
+          const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+          try {
+            await turnReady;
+            const validTurn = !completed && !requestSignal.aborted && activeTurnId && params.threadId === threadId && params.turnId === activeTurnId;
+            const decision = validTurn
+              ? await governedApprovalDecision(method, params, fileChanges, input, requestSignal).catch(() => "decline")
+              : "decline";
+            if (!requestSignal.aborted) rpc.respond(message.id, { decision: completed ? "decline" : decision });
+          } finally { openQuestions.delete(message.id); }
+        } else rpc.respond(message.id, { decision: await approvalDecision(params, input) });
         return;
       }
       if (message.id !== undefined && method === "item/permissions/requestApproval") {
-        rpc.respond(message.id, hostedToolsOnly ? { permissions: {}, scope: "turn" } : await permissionDecision(params, input));
+        rpc.respond(message.id, hostedToolsOnly || input.modelInput?.nativeGovernance ? { permissions: {}, scope: "turn" } : await permissionDecision(params, input));
         return;
       }
       if (message.id !== undefined && method === "mcpServer/elicitation/request") {
         try {
           const mode = input.modelInput?.approvalMode;
-          const result = hostedToolsOnly || mode === "never" || mode === "sandboxed"
+          const result = hostedToolsOnly || input.modelInput?.nativeGovernance || mode === "never" || mode === "sandboxed"
             ? { action: "decline", content: null }
             : await answerCodexMcpElicitation(params, input.stream?.requestQuestion, signal);
           if (!signal?.aborted) rpc.respond(message.id, result);
@@ -529,7 +561,7 @@ function threadParams(input: ProviderRunInput, extra: RpcRecord = {}, hostedTool
 }
 
 function contractJson(input: ProviderRunInput): string {
-  return JSON.stringify({ model: input.model, systemPrompt: input.modelInput?.systemPrompt, cwd: path.resolve(input.cwd), externalDirectories: input.modelInput?.externalDirectories?.map((item) => path.resolve(item)), toolMode: input.modelInput?.toolMode, approvalMode: input.modelInput?.approvalMode, tools: input.modelInput?.availableTools, toolExecutionGuidance: input.modelInput?.useProviderNativeFileTools === false || input.modelInput?.toolMode === "crewcoder" ? CREWCODER_TOOL_GUIDANCE : undefined, imageReadGuidance: input.modelInput?.availableTools.some(tool => tool.name === "read") ? CODEX_IMAGE_READ_GUIDANCE : undefined });
+  return JSON.stringify({ model: input.model, systemPrompt: input.modelInput?.systemPrompt, cwd: path.resolve(input.cwd), externalDirectories: input.modelInput?.externalDirectories?.map((item) => path.resolve(item)), toolMode: input.modelInput?.toolMode, approvalMode: input.modelInput?.approvalMode, nativeGovernance: input.modelInput?.nativeGovernance, tools: input.modelInput?.availableTools, toolExecutionGuidance: input.modelInput?.useProviderNativeFileTools === false || input.modelInput?.toolMode === "crewcoder" ? CREWCODER_TOOL_GUIDANCE : undefined, imageReadGuidance: input.modelInput?.availableTools.some(tool => tool.name === "read") ? CODEX_IMAGE_READ_GUIDANCE : undefined });
 }
 const hashContract = (json: string): string => createHash("sha256").update(json).digest("hex").slice(0, 24);
 /**
@@ -648,6 +680,7 @@ function unstreamedRemainder(streamed: string, completed: string): string {
   return completed.startsWith(streamed) ? completed.slice(streamed.length) : completed;
 }
 function approvalPolicy(input: ProviderRunInput): string | undefined {
+  if (input.modelInput?.nativeGovernance) return "untrusted";
   const mode = input.modelInput?.approvalMode;
   if (mode === "always") return "untrusted";
   // Full filesystem access must not suppress a computer-use service's own consent dialog.
@@ -658,14 +691,18 @@ function approvalPolicy(input: ProviderRunInput): string | undefined {
 function threadPermissions(input: ProviderRunInput): RpcRecord {
   const policy = approvalPolicy(input);
   if (!policy) return {};
-  return { approvalPolicy: policy, sandbox: input.modelInput?.approvalMode === "full-access" ? "danger-full-access" : "workspace-write" };
+  const governance = input.modelInput?.nativeGovernance;
+  return { approvalPolicy: policy, sandbox: governance ? governance.writesBlocked ? "read-only" : "workspace-write"
+    : input.modelInput?.approvalMode === "full-access" ? "danger-full-access" : "workspace-write" };
 }
 export function codexTurnPermissions(input: ProviderRunInput, hostedToolsOnly = false): RpcRecord {
   // Native writes must stay impossible even if a Codex build or model catalog re-adds apply_patch.
   if (hostedToolsOnly) return { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } };
   const policy = approvalPolicy(input);
   if (!policy) return {};
-  if (input.modelInput?.approvalMode === "full-access") return { approvalPolicy: policy, sandboxPolicy: { type: "dangerFullAccess" } };
+  const governance = input.modelInput?.nativeGovernance;
+  if (governance?.writesBlocked) return { approvalPolicy: policy, sandboxPolicy: { type: "readOnly", networkAccess: true } };
+  if (!governance && input.modelInput?.approvalMode === "full-access") return { approvalPolicy: policy, sandboxPolicy: { type: "dangerFullAccess" } };
   return {
     approvalPolicy: policy,
     sandboxPolicy: {
@@ -681,6 +718,20 @@ export function codexTurnPermissions(input: ProviderRunInput, hostedToolsOnly = 
       excludeSlashTmp: false
     }
   };
+}
+async function governedApprovalDecision(method: string, params: RpcRecord, fileChanges: ReadonlyMap<string, string[]>, input: ProviderRunInput, signal?: AbortSignal): Promise<string> {
+  const shell = method === "item/commandExecution/requestApproval";
+  const cwd = typeof params.cwd === "string" ? path.resolve(input.cwd, params.cwd) : input.cwd;
+  const command = typeof params.command === "string" ? params.command : undefined;
+  const paths = shell ? [cwd] : fileChanges.get(String(params.itemId)) ?? [];
+  // A patch without recorded execution paths cannot be checked by the host.
+  if (shell ? !command : !paths.length) return "decline";
+  const answer = await input.stream?.requestQuestion?.({
+    kind: "permission", title: shell ? "Run Codex command?" : "Apply Codex patch?", signal,
+    nativePermission: { provider: "codex", tool: shell ? "shell" : "apply_patch", kind: shell ? "shell" : "write", paths, cwd, command },
+    options: [{ label: "Allow once", value: "accept" }, { label: "Decline", value: "decline" }]
+  });
+  return answer === "accept" && !signal?.aborted ? "accept" : "decline";
 }
 async function approvalDecision(params: RpcRecord, input: ProviderRunInput): Promise<string> {
   if (input.modelInput?.approvalMode === "full-access") return "accept";

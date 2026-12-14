@@ -7,12 +7,22 @@ import type { JsonObjectSchema } from "./tool-types.js";
 import type { ModelUsage } from "./usage.js";
 import type { ApprovalMode } from "./approval.js";
 export type ModelSessionContext = { sessionId: string; resumeFromSessionId?: string; continuation: boolean; providerSessionId?: string };
-export type ModelInput = { systemPrompt: string; messages: AgentMessage[]; externalDirectories?: string[]; toolMode?: ToolMode; useProviderNativeFileTools?: boolean; approvalMode?: ApprovalMode; contextWindow?: number; autoCompactTokenLimit?: number; availableTools: Array<{ name: string; description: string; parameters?: JsonObjectSchema }>; session?: ModelSessionContext };
+export type NativeGovernance = { writesBlocked: boolean };
+export type NativePermission = {
+  provider: "claude" | "codex";
+  tool: string;
+  kind: "read" | "write" | "shell";
+  paths: string[];
+  cwd: string;
+  command?: string;
+};
+export type ModelInput = { nativeGovernance?: NativeGovernance; systemPrompt: string; messages: AgentMessage[]; externalDirectories?: string[]; toolMode?: ToolMode; useProviderNativeFileTools?: boolean; approvalMode?: ApprovalMode; contextWindow?: number; autoCompactTokenLimit?: number; availableTools: Array<{ name: string; description: string; parameters?: JsonObjectSchema }>; session?: ModelSessionContext };
 export type ModelQuestion = {
   title: string;
   options?: Array<{ label: string; value: string; description?: string }>;
   placeholder?: string;
   kind?: "question" | "permission";
+  nativePermission?: NativePermission;
   message?: string;
   detail?: string;
   allowFreeform?: boolean;

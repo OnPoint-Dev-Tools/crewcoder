@@ -1081,8 +1081,9 @@ Canonical ACP answers must map back to the provider's original value: Codex uses
 
 Provider and stall failures are raised as JSON-RPC errors, never `stopReason: "end_turn"`;
 a failed run reported as a successful turn is the same class of bug as a provider error
-rendered as assistant text. Capabilities are reported honestly (`loadSession: true`,
-`promptCapabilities.image: false`) rather than advertising methods that would throw.
+rendered as assistant text. ACP accepts inline prompt images and negotiated client tool
+image results. Validate and cache the pixels per session. Keep base64 out of durable
+session records and refuse images in hosted text-only sessions.
 
 `createAcpServer({ input, output })` takes streams as parameters so
 `src/tests/acp-adapter.test.ts` can drive the real wire with no subprocess. Keep it that

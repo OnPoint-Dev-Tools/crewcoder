@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { createSdkMcpServer, query, tool, type CanUseTool, type HookCallback, type PermissionResult, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { AgentMessage, AssistantMessage } from "../core/messages.js";
@@ -9,8 +10,11 @@ import type { ProviderRunInput, ProviderRunResult } from "./types.js";
 import { CREWCODER_VERSION } from "../core/version.js";
 import { mergeSkillCatalogDirectories } from "../skills/filesystem/loader.js";
 import { resolveClaudeExecutable } from "./claude-executable.js";
+import { readModelToolImages } from "./model-tool-images.js";
 
 const NATIVE_FILE_TOOLS = ["Read", "Grep", "Glob"];
+const NATIVE_WRITE_TOOLS = ["Write", "Edit", "NotebookEdit"];
+const HOST_GOVERNED_TOOLS = [...NATIVE_FILE_TOOLS, ...NATIVE_WRITE_TOOLS, "Bash"];
 /** Web research never touches the workspace or shell, so it stays on even under CrewCoder tool custody. */
 export const CLAUDE_PROVIDER_HOSTED_TOOLS = ["WebSearch", "WebFetch"];
 const CREWCODER_NATIVE_FILE_EQUIVALENTS = new Set(["read", "grep", "listFiles"]);
@@ -22,6 +26,7 @@ export async function runClaudeAgentSdkProvider(input: ProviderRunInput, signal?
   const model = input.model?.trim();
   const modelInput = input.modelInput;
   const nativeMode = modelInput.toolMode === "native" && modelInput.useProviderNativeFileTools !== false;
+  const governed = nativeMode && Boolean(modelInput.nativeGovernance);
   if (nativeMode && modelInput.approvalMode === "sandboxed") throw new Error("Claude native tools do not implement CrewCoder's OS sandbox. Select CrewCoder tools or another approval mode.");
   const requestedEffort = input.reasoningEffort?.trim().toLowerCase();
   const claudeEffort = requestedEffort && CLAUDE_EFFORTS.has(requestedEffort as "low" | "medium" | "high" | "xhigh" | "max")
@@ -41,7 +46,13 @@ export async function runClaudeAgentSdkProvider(input: ProviderRunInput, signal?
       async (args) => {
         const id = `claude_${definition.name}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
         const result = await input.stream!.executeTool!({ type: "toolCall", id, name: definition.name, arguments: args });
-        return { content: result.content.map((part) => ({ type: "text" as const, text: part.text })), isError: result.isError };
+        const text = result.content.map(part => ({ type: "text" as const, text: part.text }));
+        try {
+          const images = result.isError ? [] : await readModelToolImages(result.details?.images, input.cwd, modelInput.externalDirectories ?? [], modelInput.session?.sessionId);
+          return { content: [...text, ...images.map(image => ({ type: "image" as const, ...image }))], isError: result.isError };
+        } catch (error) {
+          return { content: [{ type: "text" as const, text: `Image delivery failed: ${error instanceof Error ? error.message : "Unreadable image"}.` }], isError: true };
+        }
       }
     ));
   const server = createSdkMcpServer({ name: "crewcoder", version: "1.0.0", tools: mcpTools, alwaysLoad: true });
@@ -56,6 +67,20 @@ export async function runClaudeAgentSdkProvider(input: ProviderRunInput, signal?
 
   const canUseTool: CanUseTool = async (toolName, toolInput) => {
     if (!isAskUserQuestion(toolName)) {
+      if (governed && !toolName.startsWith("mcp__crewcoder__") && !CLAUDE_PROVIDER_HOSTED_TOOLS.includes(toolName)) {
+        if (!HOST_GOVERNED_TOOLS.includes(toolName) || signal?.aborted) return { behavior: "deny", message: "Native tool unavailable under host policy" };
+        const kind = NATIVE_FILE_TOOLS.includes(toolName) ? "read" : NATIVE_WRITE_TOOLS.includes(toolName) ? "write" : "shell";
+        const paths = [toolInput.file_path, toolInput.notebook_path, toolInput.path]
+          .filter((value): value is string => typeof value === "string" && Boolean(value))
+          .map(value => path.resolve(input.cwd, value));
+        const command = typeof toolInput.command === "string" ? toolInput.command : undefined;
+        const answer = await input.stream?.requestQuestion?.({
+          title: `Allow Claude ${toolName}?`, kind: "permission", signal,
+          nativePermission: { provider: "claude", tool: toolName, kind, paths, cwd: input.cwd, command },
+          options: [{ label: "Allow once", value: "allow" }, { label: "Decline", value: "deny" }]
+        });
+        return answer === "allow" && !signal?.aborted ? { behavior: "allow", updatedInput: toolInput } : { behavior: "deny", message: "Native tool permission declined" };
+      }
       if (toolName.startsWith("mcp__crewcoder__") || nativeFileTools.includes(toolName) || CLAUDE_PROVIDER_HOSTED_TOOLS.includes(toolName)) return { behavior: "allow", updatedInput: toolInput };
       if (!nativeMode) return { behavior: "deny", message: "Native coding tools are disabled by CrewCoder tool policy" };
       if (signal?.aborted) return { behavior: "deny", message: "Run cancelled" };
@@ -132,22 +157,29 @@ export async function runClaudeAgentSdkProvider(input: ProviderRunInput, signal?
           // MCP-backed mutation tools can wait on an explicit user approval.
           CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: process.env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT ?? "86400000"
         },
-        settingSources: ["project"],
+        settingSources: governed ? [] : ["project"],
         skills: [],
         // CrewCoder owns the durable transcript and compaction boundary. A second
         // provider-native policy can otherwise summarize the opaque resumed SDK
         // session before CrewCoder reaches its model-relative threshold.
-        settings: { autoCompactEnabled: false },
+        settings: {
+          autoCompactEnabled: false,
+          // Claude otherwise auto-allows reads and safe Bash before checking the SDK callback.
+          ...(governed ? { disableAllHooks: true, disableClaudeAiConnectors: true, autoMemoryEnabled: false, permissions: { ask: HOST_GOVERNED_TOOLS } } : {})
+        },
+        // The SDK registers the stdio handler when given canUseTool.
+        ...(governed ? { extraArgs: { restricted: null }, permissionPrompts: "host" as const } : {}),
         ...(requestedEffort === "none" || requestedEffort === "off"
           ? { thinking: { type: "disabled" as const } }
           : claudeEffort ? { thinking: { type: "adaptive" as const }, effort: claudeEffort } : {}),
         systemPrompt: { type: "preset", preset: "claude_code", append: modelInput.systemPrompt },
-        tools: nativeMode ? { type: "preset", preset: "claude_code" } : nativeTools,
+        tools: governed ? [...HOST_GOVERNED_TOOLS, ...CLAUDE_PROVIDER_HOSTED_TOOLS, "AskUserQuestion"]
+          : nativeMode ? { type: "preset", preset: "claude_code" } : nativeTools,
         // No allowedTools: a bare entry approves the tool before canUseTool runs (the SDK warns
         // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED). canUseTool allows native file tools and CrewCoder MCP
         // tools itself; CrewCoder's own approvals run inside executeTool.
         canUseTool,
-        hooks: { PostToolUse: [{ hooks: [deliverFollowUps] }], PostToolUseFailure: [{ hooks: [deliverFollowUps] }] },
+        ...(governed ? {} : { hooks: { PostToolUse: [{ hooks: [deliverFollowUps] }], PostToolUseFailure: [{ hooks: [deliverFollowUps] }] } }),
         mcpServers: { crewcoder: server },
         strictMcpConfig: true,
         pathToClaudeCodeExecutable: resolveClaudeExecutable()

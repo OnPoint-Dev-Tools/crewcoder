@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cacheAcpImages } from "../core/acp-image-cache.js";
+import { codexToolResult } from "../providers/codex-tool-images.js";
 import { describeToolImage, describeToolImageForModel, detectImageMime } from "../core/tool-images.js";
 import { readTool } from "../tools/read.js";
 import type { ToolContext } from "../core/tool-types.js";
@@ -13,6 +15,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   fs.rmSync(dir, { force: true, recursive: true });
 });
 
@@ -76,6 +79,22 @@ describe("describeToolImage", () => {
     expect(text).toContain("image/png");
     expect(text).toContain("not readable as text");
   });
+});
+
+it("delivers ACP tool pixels to Codex only for the session that owns the cached image", async () => {
+  vi.stubEnv("CREWCODER_HOME", path.join(dir, "private"));
+  const cwd = path.join(dir, "workspace");
+  fs.mkdirSync(cwd);
+  const data = pngBuffer().toString("base64");
+  const images = await cacheAcpImages("image-owner", [{ type: "image", data, mimeType: "image/png" }]);
+  const result = {
+    role: "toolResult" as const, toolCallId: "shot", toolName: "screenshot",
+    content: [{ type: "text" as const, text: "Screenshot" }], isError: false, timestamp: 1, details: { images }
+  };
+  const authorized = await codexToolResult(result, cwd, [], "image-owner");
+  expect(authorized.success).toBe(true);
+  expect(authorized.contentItems[1]).toEqual({ type: "inputImage", imageUrl: `data:image/png;base64,${data}` });
+  expect((await codexToolResult(result, cwd, [], "other-session")).success).toBe(false);
 });
 
 describe("read tool image handling", () => {

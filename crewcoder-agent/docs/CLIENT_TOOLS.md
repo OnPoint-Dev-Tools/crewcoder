@@ -42,6 +42,13 @@ When the model calls a client tool, CrewCoder sends a JSON-RPC request to the cl
 
 The client answers `{ "content": [{ "type": "text", "text": "..." }], "isError": false }`. A string `content` is also accepted. `isError: true` is reported to the model as a failed tool result with the text as the error. Results are capped at 50,000 characters.
 
+When `crewcoder/clientTools.imageResults` is true, a successful result can also
+include `{ "type": "image", "mimeType": "image/png", "data": "<base64>" }` blocks.
+Claude Agent SDK and Codex CLI receive these as image content. CrewCoder checks
+the signature and limits, then uses a private session cache for the pixels.
+Hosted text-only sessions and unsupported providers report that image delivery
+is unavailable.
+
 - Client tools run sequentially, because the client may wait on a human approval.
 - CrewCoder does not approve, checkpoint, or audit client tool calls. The client is the authority and must check its own grants on every call.
 - There is no request timeout on the CrewCoder side, so a client may hold a call open while a user decides.

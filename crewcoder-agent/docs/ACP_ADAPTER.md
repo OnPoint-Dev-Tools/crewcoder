@@ -42,6 +42,26 @@ or connection loss cancels pending questions. The agent sends
 the host withdraws the matching card. Clients without the capability retain
 option-only ACP permission transport, without free-text support.
 
+### NativeMate native permissions
+
+NativeMate advertises `_meta["nativemate/governance"]: { version: 1 }` alongside
+structured questions at initialize. CrewCoder confirms with
+`_meta["crewcoder/nativePermissions"]: { version: 1 }`. After registering
+`crew_api_read`, the host can opt an eligible general turn in using
+`session/prompt._meta["nativemate/governance"]: { writesBlocked: boolean }`.
+The agent retains ACP file custody for other turns and uses its existing policy
+for other clients.
+
+For supported Claude Agent SDK and Codex CLI backends, a provider permission
+question carries `nativePermission: { provider, tool, kind, paths, cwd, command? }`.
+Paths and the working directory are absolute. Claude routes file and Bash calls
+to the host, including reads. Codex uses `untrusted` approval and supplies
+the paths from the patch item, including move destinations. Only one-shot
+responses grant permission. The host owns the policy decision. Codex uses a
+read-only sandbox for a turn whose metadata blocks writes. Provider-controlled
+subagents and CrewCoder child workers are unavailable in this mode because they
+could run outside the current approval contract.
+
 ## Stdout is reserved
 
 This is the single most important constraint. ACP frames occupy stdout exclusively;
@@ -86,10 +106,14 @@ see "Deliberate deviations" below.
 | `session/set_instruction_policy` | Turns the worker identity and the user's global instruction files on or off for the session. Routed through `extMethod` |
 | `authenticate` | No-op; credentials are managed by `crewcoder auth` |
 
-Capabilities are reported **honestly**: `loadSession: true`,
-`promptCapabilities.image: false`. CrewCoder takes images as on-disk paths, not
-inline base64, so advertising the ACP image block would invite a request it cannot
-serve. Manual compact is advertised on `initialize._meta["crewcoder/sessionCompact"]`
+CrewCoder advertises `loadSession: true` and `promptCapabilities.image: true`.
+Send PNG, JPEG, GIF, or WebP as ACP `{ type: "image", mimeType, data }` blocks in
+`session/prompt`, or in the optional `images` array on `session/follow_up`.
+Image follow-ups enter the next model iteration because native steering sends
+text only. CrewCoder verifies the MIME signature and caches up to four files
+per request, at most 3.75 MB each and 7.5 MB total. Session records store paths to
+a private per-session cache. Hosted text-only sessions reject images.
+Manual compact is advertised on `initialize._meta["crewcoder/sessionCompact"]`
 and the host system prompt on `initialize._meta["crewcoder/sessionSystemPrompt"]`,
 not as standard ACP session capabilities.
 
@@ -402,10 +426,9 @@ Three rules the implementation depends on:
   All-or-nothing gating would silently disable writes for read-only clients.
 - **`mkdir` only happens on the local path.** A host filesystem owns its own
   directory creation; creating parents locally would target the wrong machine.
-- **Images always come from local disk.** ACP `fs/read_text_file` is text-only.
-  `read` still probes for an image first; against a remote workspace that probe
-  simply finds nothing and falls through to the text read, which is correct — an
-  inline image from a remote host cannot be rendered anyway.
+- **ACP file reads carry text.** The built-in `read` tool can recognize images
+  on its execution target. Clients can also supply pixels in prompt image
+  blocks or negotiated [client tool results](CLIENT_TOOLS.md).
 
 The host is generic (`TextFileHost` in `core/tool-types.ts`), not ACP-specific, so
 the fleet server or SDK can supply one too.

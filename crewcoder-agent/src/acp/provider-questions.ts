@@ -23,7 +23,8 @@ export async function requestProviderQuestion(
         sessionId, requestId, version: 1, title: question.title,
         kind: question.kind ?? "question", options: question.options,
         placeholder: question.placeholder, allowFreeform: question.allowFreeform,
-        secret: question.secret, multiple: question.multiple, message: question.message, detail: question.detail
+        secret: question.secret, multiple: question.multiple, message: question.message, detail: question.detail,
+        ...(question.nativePermission ? { nativePermission: question.nativePermission } : {})
       }),
       cancelled
     ]);
