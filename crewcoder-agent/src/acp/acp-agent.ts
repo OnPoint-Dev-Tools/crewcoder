@@ -25,7 +25,7 @@ import {
   type PromptResponse,
   type PermissionOption
 } from "@agentclientprotocol/sdk";
-import { runAgentLoop, type AgentLoopResult } from "../core/agent-loop.js";
+import { FOLLOW_UP_BACKGROUND, runAgentLoop, type AgentLoopResult } from "../core/agent-loop.js";
 import { runAgentLoopContinue } from "../core/agent-loop-continue.js";
 import { compactDurableSession } from "../core/compact-session.js";
 import { createSessionId } from "../core/session-store.js";
@@ -123,6 +123,12 @@ export const CREWCODER_SESSION_SYSTEM_PROMPT_META = {
   persisted: false
 } as const;
 
+/** Advertised on `initialize._meta`: each queued follow-up is reported once, when the model receives it. */
+export const CREWCODER_FOLLOW_UP_DELIVERY_META = {
+  version: 1,
+  update: "_crewcoder/follow_up_update"
+} as const;
+
 const EXT_METHODS = new Set([
   CREWCODER_ARTIFACTS_META.listMethod,
   CREWCODER_ARTIFACTS_META.readMethod,
@@ -209,6 +215,7 @@ export class CrewCoderAcpAgent implements Agent {
         "crewcoder/clientTools": CREWCODER_CLIENT_TOOLS_META,
         "crewcoder/artifacts": CREWCODER_ARTIFACTS_META,
         "crewcoder/questions": CREWCODER_QUESTIONS_META,
+        "crewcoder/followUpDelivery": CREWCODER_FOLLOW_UP_DELIVERY_META,
         ...(this.nativeMateGovernance ? { "crewcoder/nativePermissions": { version: 1 } } : {}),
         "crewcoder/toolMode": { version: 1, modes: ["crewcoder", "native"] }
       }
@@ -464,7 +471,16 @@ export class CrewCoderAcpAgent implements Agent {
     session.announced.clear();
 
     const approvalSignal = { decisions: [] as ApprovalControlDecision[] };
+    // True between a tool-free turn end and the next turn: the model had already finished a reply.
+    let replyFinished = false;
     const emit = async (event: AgentEvent): Promise<void> => {
+      if (event.type === "turn_start") replyFinished = false;
+      else if (event.type === "turn_end") replyFinished = event.toolResults.length === 0;
+      else if (event.type === "message_start" && event.message.role === "user" && event.message.background?.includes(FOLLOW_UP_BACKGROUND)) {
+        const update = { sessionUpdate: CREWCODER_FOLLOW_UP_DELIVERY_META.update, status: "delivered", afterReply: replyFinished };
+        await this.conn.sessionUpdate({ sessionId: session.sessionId, update: update as unknown as SessionUpdate });
+        return;
+      }
       if (event.type === "approval_required") {
         approvalSignal.decisions.push(await this.resolveApproval(session, event));
         return;

@@ -58,6 +58,9 @@ import {
   type CrewcoderWorkflowState
 } from "../modes/crewcoder-workflow.js";
 
+/** Marks a user message that was queued while the run was active. Hosts match on it to report delivery. */
+export const FOLLOW_UP_BACKGROUND = "Follow-up queued during the active run. Treat this as additional user context for the current task.";
+
 export type AgentLoopOptions = {
   /** Session tool selection; host custody takes precedence. */
   toolMode?: ToolMode | "legacy";
@@ -444,7 +447,7 @@ export async function runAgentLoop(request: AgentRequest, options: AgentLoopOpti
     for (const message of queued) {
       const text = typeof message === "string" ? message : message.text;
       const followUp = withImageParts(textMessage("user", text), typeof message === "string" ? [] : message.images);
-      followUp.background = ["Follow-up queued during the active run. Treat this as additional user context for the current task."];
+      followUp.background = [FOLLOW_UP_BACKGROUND];
       messages.push(followUp);
       if (crewcoderWorkflow) Object.assign(crewcoderWorkflow, applyIncomingUserMessage(crewcoderWorkflow, text));
       await emit({ type: "message_start", message: followUp });

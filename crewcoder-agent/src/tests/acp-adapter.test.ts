@@ -594,6 +594,7 @@ describe("acp server", () => {
       "crewcoder/clientTools": { method: "session/set_client_tools", callMethod: "crewcoder/client_tool/call", version: 1, maxTools: 32, imageResults: true },
       "crewcoder/artifacts": CREWCODER_ARTIFACTS_META,
       "crewcoder/questions": { version: 1, method: "_crewcoder/request_question" },
+      "crewcoder/followUpDelivery": { version: 1, update: "_crewcoder/follow_up_update" },
       "crewcoder/toolMode": { version: 1, modes: ["crewcoder", "native"] }
     });
   });
@@ -1295,6 +1296,42 @@ describe("acp client tools", () => {
     const toolResult = client.inputs[1]!.messages.find((message) => message.role === "toolResult");
     expect(toolResult && getText(toolResult)).toBe("host-result-42");
     expect((toolResult as ToolResultMessage).isError).toBe(false);
+  }, 30_000);
+
+  it("reports when queued follow-ups reach the model and whether a reply had finished", async () => {
+    const inputs: ModelInput[] = [];
+    let conn!: Awaited<ReturnType<typeof open>>;
+    const followUp = async (id: number, message: string) => {
+      await conn.send({ jsonrpc: "2.0", id, method: "session/follow_up", params: { sessionId: conn.sessionId, message } });
+      await vi.waitFor(() => expect(answered.has(id)).toBe(true));
+    };
+    const answered = new Set<unknown>();
+    conn = await open({
+      async complete(input) {
+        inputs.push(input);
+        if (inputs.length === 1) {
+          await followUp(20, "joins the work");
+          return { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "crew_demo", arguments: { q: "x" } }], stopReason: "tool_calls", timestamp: Date.now() };
+        }
+        if (inputs.length === 2) { await followUp(21, "next job"); await followUp(22, "and another"); return assistantText("first reply"); }
+        return assistantText("second reply");
+      }
+    });
+    await conn.send({ jsonrpc: "2.0", id: 3, method: "session/set_client_tools", params: { sessionId: conn.sessionId, version: 1, tools: [demoTool] } });
+    await conn.awaitResponse(3);
+    await conn.send({ jsonrpc: "2.0", id: 4, method: "session/prompt", params: { sessionId: conn.sessionId, prompt: [{ type: "text", text: "go" }] } });
+    const seen: unknown[] = [];
+    for (;;) {
+      const message = await conn.next();
+      if (message.id !== undefined && !message.method) answered.add(message.id);
+      if (message.id === 4 && !message.method) break;
+      if (message.method === "crewcoder/client_tool/call") await conn.send({ jsonrpc: "2.0", id: message.id, result: { content: "ok" } });
+      const update = (message.params as { update?: { sessionUpdate?: string; afterReply?: boolean; content?: { text?: string } } } | undefined)?.update;
+      if (update?.sessionUpdate === "_crewcoder/follow_up_update") seen.push(update.afterReply);
+      if (update?.sessionUpdate === "agent_message_chunk") seen.push(update.content?.text);
+    }
+    expect(seen).toEqual([false, "first reply", true, true, "second reply"]);
+    expect(inputs).toHaveLength(3);
   }, 30_000);
 
   it("reports a host error to the model as a failed tool result", async () => {

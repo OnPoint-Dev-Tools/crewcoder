@@ -273,7 +273,14 @@ tool_delta            -> tool_call_update (in_progress, content)
 tool_execution_end          -> tool_call_update (completed | failed, rawOutput)
 session_compaction_progress -> _crewcoder/compaction_update (started | completed | failed)
 session_compacted           -> _crewcoder/compaction_update (completed)
+queued follow-up delivered  -> _crewcoder/follow_up_update (delivered, afterReply)
 ```
+
+`_crewcoder/follow_up_update` is sent once for each `session/follow_up` message, in
+queue order, when the model receives it. `afterReply` is true when the model had
+already finished a reply, so a host can close that reply and start a new one. It is
+false when the message joined work still in progress. `initialize._meta` advertises
+it as `crewcoder/followUpDelivery` (version 1).
 
 Field names matter: CrewCode reads `rawInput`, `rawOutput`, `status`, and `title`
 specifically. Get them wrong and tool rows render empty.
