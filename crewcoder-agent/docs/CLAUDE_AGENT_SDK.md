@@ -112,3 +112,7 @@ snapshot and runtime capacity. It does not invoke tools.
 Claude SDK auto-compaction is disabled. CrewCoder keeps explicit `/compact` and its own persisted
 compaction policy authoritative. Applying compaction clears provider-native session IDs before the
 next turn, preventing Claude from reattaching the pre-compaction context.
+
+## Commit and pull request attribution
+
+Hosted sessions do not load the user's Claude Code settings. The one exception is the `attribution` choice in `~/.claude/settings.json` (or the older `includeCoAuthoredBy: false`), which is passed through at launch. Set `"attribution": { "commit": "", "pr": "" }` to keep Claude's lines out of commits and pull requests. Changes apply on the next turn.

@@ -9,6 +9,7 @@ import { normalizeUsage, type ModelUsage } from "../core/usage.js";
 import type { ProviderRunInput, ProviderRunResult } from "./types.js";
 import { CREWCODER_VERSION } from "../core/version.js";
 import { mergeSkillCatalogDirectories } from "../skills/filesystem/loader.js";
+import { claudeAttributionSetting } from "./claude-attribution-setting.js";
 import { resolveClaudeExecutable } from "./claude-executable.js";
 import { readModelToolImages } from "./model-tool-images.js";
 
@@ -164,6 +165,7 @@ export async function runClaudeAgentSdkProvider(input: ProviderRunInput, signal?
         // session before CrewCoder reaches its model-relative threshold.
         settings: {
           autoCompactEnabled: false,
+          ...claudeAttributionSetting(),
           // Claude otherwise auto-allows reads and safe Bash before checking the SDK callback.
           ...(governed ? { disableAllHooks: true, disableClaudeAiConnectors: true, autoMemoryEnabled: false, permissions: { ask: HOST_GOVERNED_TOOLS } } : {})
         },
