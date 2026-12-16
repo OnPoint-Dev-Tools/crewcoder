@@ -40,6 +40,11 @@ export async function requestProviderQuestion(
     const matchesOption = question.options?.some((option) => option.value === value);
     // The host may return free text only when the provider offered it.
     if (question.options?.length && !matchesOption && !question.allowFreeform) return undefined;
+    if (question.kind === "permission" && question.nativePermission?.provider === "claude" && matchesOption && value === "deny"
+      && typeof response.denialReason === "string") {
+      const reason = response.denialReason.trim().slice(0, 500).trimEnd();
+      if (reason) question.explainDenial?.(reason);
+    }
     return value;
   } finally {
     signal.removeEventListener("abort", cancel);

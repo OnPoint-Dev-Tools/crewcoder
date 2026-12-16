@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSideConnection } from "@agentclientprotocol/sdk";
+import type { ModelQuestion } from "../core/model-client.js";
 import { requestProviderQuestion } from "../acp/provider-questions.js";
 
 describe("ACP structured provider question contract", () => {
@@ -18,6 +19,31 @@ describe("ACP structured provider question contract", () => {
     expect(await requestProviderQuestion(conn, "session", "question", { title: "Text?" })).toBeUndefined();
     extMethod.mockResolvedValue({ cancelled: false, value: "one" });
     expect(await requestProviderQuestion(conn, "session", "question", question)).toBe("one");
+  });
+  it("explains only a valid Claude native denial and bounds the host reason", async () => {
+    const extMethod = vi.fn();
+    const conn = { signal: new AbortController().signal, extMethod } as unknown as AgentSideConnection;
+    const explainDenial = vi.fn();
+    const question: ModelQuestion = {
+      title: "Allow Claude Bash?", kind: "permission", explainDenial,
+      nativePermission: { provider: "claude", tool: "Bash", kind: "shell", paths: [], cwd: "/repo", command: "ls" },
+      options: [{ label: "Allow once", value: "allow" }, { label: "Decline", value: "deny" }]
+    };
+    const denialReason = "x".repeat(501);
+    for (const [response, answer] of [
+      [{ cancelled: false, value: "allow", denialReason }, "allow"],
+      [{ cancelled: false, value: "unoffered", denialReason }, undefined],
+      [{ cancelled: true, value: "deny", denialReason }, undefined],
+      [{ cancelled: false, value: "deny" }, "deny"],
+      [{ cancelled: false, value: "deny", denialReason: {} }, "deny"]
+    ] as const) {
+      extMethod.mockResolvedValue(response);
+      expect(await requestProviderQuestion(conn, "session", "permission", question)).toBe(answer);
+    }
+    expect(explainDenial).not.toHaveBeenCalled();
+    extMethod.mockResolvedValue({ cancelled: false, value: "deny", denialReason });
+    expect(await requestProviderQuestion(conn, "session", "permission", question)).toBe("deny");
+    expect(explainDenial.mock.calls).toEqual([["x".repeat(500)]]);
   });
   it("withdraws a pending card when the exact provider request is resolved", async () => {
     const controller = new AbortController();

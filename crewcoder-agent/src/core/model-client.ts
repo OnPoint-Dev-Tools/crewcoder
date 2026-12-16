@@ -23,6 +23,8 @@ export type ModelQuestion = {
   placeholder?: string;
   kind?: "question" | "permission";
   nativePermission?: NativePermission;
+  /** A host can explain a native policy denial without changing the selected answer. */
+  explainDenial?: (reason: string) => void;
   message?: string;
   detail?: string;
   allowFreeform?: boolean;

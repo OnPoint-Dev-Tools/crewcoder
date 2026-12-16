@@ -57,9 +57,13 @@ question carries `nativePermission: { provider, tool, kind, paths, cwd, command?
 Paths and the working directory are absolute. Claude routes file and Bash calls
 to the host, including reads. Codex uses `untrusted` approval and supplies
 the paths from the patch item, including move destinations. Only one-shot
-responses grant permission. The host owns the policy decision. Codex uses a
-read-only sandbox for a turn whose metadata blocks writes. Provider-controlled
-subagents and CrewCoder child workers are unavailable in this mode because they
+responses grant permission. The host owns the policy decision. A policy denial
+can include an optional `denialReason` alongside the selected denial value.
+The reason is capped at 500 UTF-16 code units. Claude displays it in the tool
+denial and uses its generic decline message when the field is absent. Older
+agents ignore the field. Codex app-server approvals carry only a decision.
+Codex uses a read-only sandbox for a turn whose metadata blocks writes.
+Provider-controlled subagents and CrewCoder child workers are unavailable in this mode because they
 could run outside the current approval contract.
 
 ## Stdout is reserved

@@ -75,12 +75,16 @@ export async function runClaudeAgentSdkProvider(input: ProviderRunInput, signal?
           .filter((value): value is string => typeof value === "string" && Boolean(value))
           .map(value => path.resolve(input.cwd, value));
         const command = typeof toolInput.command === "string" ? toolInput.command : undefined;
+        let denialReason: string | undefined;
         const answer = await input.stream?.requestQuestion?.({
           title: `Allow Claude ${toolName}?`, kind: "permission", signal,
+          explainDenial: reason => { denialReason = reason; },
           nativePermission: { provider: "claude", tool: toolName, kind, paths, cwd: input.cwd, command },
           options: [{ label: "Allow once", value: "allow" }, { label: "Decline", value: "deny" }]
         });
-        return answer === "allow" && !signal?.aborted ? { behavior: "allow", updatedInput: toolInput } : { behavior: "deny", message: "Native tool permission declined" };
+        if (answer === "allow" && !signal?.aborted) return { behavior: "allow", updatedInput: toolInput };
+        const reason = answer === "deny" && !signal?.aborted ? denialReason : undefined;
+        return { behavior: "deny", message: reason ?? "Native tool permission declined" };
       }
       if (toolName.startsWith("mcp__crewcoder__") || nativeFileTools.includes(toolName) || CLAUDE_PROVIDER_HOSTED_TOOLS.includes(toolName)) return { behavior: "allow", updatedInput: toolInput };
       if (!nativeMode) return { behavior: "deny", message: "Native coding tools are disabled by CrewCoder tool policy" };

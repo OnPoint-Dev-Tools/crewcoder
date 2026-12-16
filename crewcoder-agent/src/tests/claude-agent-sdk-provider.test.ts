@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import path from "node:path";
 import type { HookCallback, HookInput } from "@anthropic-ai/claude-agent-sdk";
+import type { AgentSideConnection } from "@agentclientprotocol/sdk";
+import { requestProviderQuestion } from "../acp/provider-questions.js";
+import type { ModelQuestion } from "../core/model-client.js";
 import * as claudeExecutable from "../providers/claude-executable.js";
 
 const queryMock = vi.hoisted(() => vi.fn());
@@ -59,10 +62,12 @@ describe("Claude Agent SDK provider", () => {
 
   it("sends reads, edits and Bash to NativeMate even in CrewCoder Full access", async () => {
     queryMock.mockReturnValue({ async *[Symbol.asyncIterator]() { yield { type: "result", subtype: "success", result: "ok" }; } });
-    const requestQuestion = vi.fn()
-      .mockResolvedValueOnce("allow")
-      .mockResolvedValueOnce("deny")
-      .mockResolvedValueOnce("deny");
+    const extMethod = vi.fn()
+      .mockResolvedValueOnce({ cancelled: false, value: "allow" })
+      .mockResolvedValueOnce({ cancelled: false, value: "deny", denialReason: "file writes denied by policy" })
+      .mockResolvedValueOnce({ cancelled: false, value: "deny" });
+    const conn = { signal: new AbortController().signal, extMethod } as unknown as AgentSideConnection;
+    const requestQuestion = vi.fn((question: ModelQuestion) => requestProviderQuestion(conn, "session", "permission", question));
     await runClaudeAgentSdkProvider({
       provider, prompt: "work", cwd: "/repo",
       modelInput: { systemPrompt: "system", messages: [], availableTools: [], toolMode: "native",
@@ -73,8 +78,8 @@ describe("Claude Agent SDK provider", () => {
     expect(options.permissionPrompts).toBe("host");
     expect(options.settings.permissions.ask).toEqual(expect.arrayContaining(["Read", "Edit", "Bash"]));
     expect(await options.canUseTool("Read", { file_path: "notes.txt" })).toMatchObject({ behavior: "allow" });
-    expect(await options.canUseTool("Edit", { file_path: "notes.txt" })).toMatchObject({ behavior: "deny" });
-    expect(await options.canUseTool("Bash", { command: "ls" })).toMatchObject({ behavior: "deny" });
+    expect(await options.canUseTool("Edit", { file_path: "notes.txt" })).toEqual({ behavior: "deny", message: "file writes denied by policy" });
+    expect(await options.canUseTool("Bash", { command: "ls" })).toEqual({ behavior: "deny", message: "Native tool permission declined" });
     expect(requestQuestion.mock.calls.map(([question]) => question.nativePermission)).toEqual([
       { provider: "claude", tool: "Read", kind: "read", cwd: "/repo", paths: [path.resolve("/repo", "notes.txt")] },
       { provider: "claude", tool: "Edit", kind: "write", cwd: "/repo", paths: [path.resolve("/repo", "notes.txt")] },
