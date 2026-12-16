@@ -11,8 +11,9 @@
 ## Requirements
 
 - **Node.js 26.4 or newer.** OpenTUI loads its native renderer through Node's FFI, which
-  is not available in older releases. Node marks FFI as experimental; the umbrella
-  launcher hides that runtime warning, but running `crewcoder-opentui` directly prints it.
+  is experimental. The umbrella launcher enables FFI when Node accepts the flag and
+  suppresses the experimental warning. If you run `crewcoder-opentui` directly and
+  your Node build requires explicit opt-in, use `NODE_OPTIONS=--experimental-ffi crewcoder-opentui`.
 - A platform with an OpenTUI native build: Linux x64/arm64 (glibc and musl), macOS
   x64/arm64, Windows x64/arm64.
 - An interactive terminal.

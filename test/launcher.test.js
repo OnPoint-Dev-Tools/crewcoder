@@ -15,7 +15,7 @@ const resolveModule = (specifier) => {
   throw new Error(`Cannot find module '${specifier}'`);
 };
 const readJson = () => ({ engines: { node: ">=26.4.0" } });
-const tty = { resolveModule, readJson, nodeVersion: "26.13.1", interactive: true };
+const tty = { resolveModule, readJson, nodeVersion: "26.8.2", interactive: true, supportsFfiFlag: true };
 const without = (fragment) => (specifier) => {
   if (specifier.includes(fragment)) throw new Error("Cannot find module");
   return resolveModule(specifier);
@@ -28,7 +28,17 @@ const withoutAnyTui = (specifier) => {
 
 describe("CrewCoder umbrella launcher", () => {
   it("selects the OpenTUI terminal UI for a bare interactive invocation", () => {
-    expect(resolveCrewCoderLaunch([], tty)).toEqual({ ui: "opentui", cliPath: openTuiCli, nodeArgs: ["--disable-warning=ExperimentalWarning"] });
+    expect(resolveCrewCoderLaunch([], tty)).toEqual({
+      ui: "opentui",
+      cliPath: openTuiCli,
+      nodeArgs: ["--experimental-ffi", "--disable-warning=ExperimentalWarning"]
+    });
+  });
+
+  it("omits the FFI flag when the runtime does not accept it", () => {
+    const plan = resolveCrewCoderLaunch([], { ...tty, supportsFfiFlag: false });
+    expect(plan.ui).toBe("opentui");
+    expect(plan.nodeArgs).toEqual(["--disable-warning=ExperimentalWarning"]);
   });
 
   it("selects the agent for argument-bearing commands without probing either TUI", () => {
@@ -91,7 +101,7 @@ describe("CrewCoder umbrella launcher", () => {
     expect(writeNotice).not.toHaveBeenCalled();
   });
 
-  it("silences only the FFI experimental notice when spawning OpenTUI", async () => {
+  it("enables FFI and hides experimental warnings when spawning OpenTUI", async () => {
     const child = new EventEmitter();
     const spawnProcess = vi.fn(() => child);
     const writeNotice = vi.fn();
@@ -100,7 +110,11 @@ describe("CrewCoder umbrella launcher", () => {
     child.emit("close", 0, null);
 
     await expect(result).resolves.toBe(0);
-    expect(spawnProcess).toHaveBeenCalledWith("/node", ["--disable-warning=ExperimentalWarning", openTuiCli], { stdio: "inherit", env: process.env });
+    const [[nodePath, nodeArgs, spawnOptions]] = spawnProcess.mock.calls;
+    expect(nodePath).toBe("/node");
+    expect(nodeArgs).toEqual(["--experimental-ffi", "--disable-warning=ExperimentalWarning", openTuiCli]);
+    expect(spawnOptions.stdio).toBe("inherit");
+    expect(spawnOptions.env === process.env).toBe(true);
     expect(writeNotice).not.toHaveBeenCalled();
   });
 

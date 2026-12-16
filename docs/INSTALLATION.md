@@ -63,6 +63,8 @@ Node.js 22 or newer is required; the new terminal UI additionally needs Node.js 
 | stdin or stdout is not an interactive terminal (CI, pipes, `ssh host crewcoder`) | Exits with status 1 and a short explanation. |
 | Neither UI installed (a damaged install) | Exits with status 1 and says to reinstall. |
 
+The umbrella launcher enables Node.js FFI for OpenTUI when the runtime accepts `--experimental-ffi`. Bare `crew` and `crewcoder` need no `NODE_OPTIONS` override.
+
 The notice goes to stderr before the legacy UI starts and again after it exits. It says
 why the new UI did not open and how to get it, for example:
 
