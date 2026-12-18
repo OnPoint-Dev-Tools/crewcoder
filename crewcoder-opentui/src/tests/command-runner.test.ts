@@ -611,3 +611,93 @@ describe("alerts", () => {
     expect(controller.footerExtras(80).alertRows).toBe(0);
   });
 });
+
+describe("/prune", () => {
+  const plan = (applied: boolean, sessions: number, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    targets: Array.from({ length: sessions }, (_, index) => ({ kind: "session", sessionId: `s${index}`, path: `/x/s${index}`, bytes: 1024, reason: "r" })),
+    totalBytes: sessions * 1024 * 1024,
+    sessionsScanned: 40,
+    applied,
+    failures: [],
+    skippedActive: [],
+    ...extra
+  });
+  const dryRun = "session prune --sessions --period last-week --keep current-1 --json";
+  const apply = "session prune --sessions --period last-week --keep current-1 --apply --json";
+
+  it("bare /prune opens a period menu whose entries run a dry run", async () => {
+    const { controller, cli } = setup();
+    controller.state.sessionId = "current-1";
+    cli.json(dryRun, plan(false, 0));
+    await run(controller, "/prune");
+    expect(controller.picker?.kind).toBe("menu");
+    expect(controller.picker?.items.map((item) => item.id)).toContain("/prune last-month");
+    choose(controller, "/prune last-week");
+    await flush();
+    expect(cli.ran(dryRun)).toBe(true);
+    expect(controller.currentAlert).toMatchObject({ variant: "info", title: "No sessions to delete in that window" });
+    expect(controller.picker).toBeUndefined();
+  });
+
+  it("shows the dry run, then deletes only after Delete is chosen, keeping the current session", async () => {
+    const { controller, cli } = setup();
+    controller.state.sessionId = "current-1";
+    cli.json(dryRun, plan(false, 3)).json(apply, plan(true, 3));
+    await run(controller, "/prune last-week");
+    expect(cli.ran(apply)).toBe(false);
+    expect(controller.currentAlert).toMatchObject({ variant: "warning", title: "Would delete 3 sessions (3.0 MB)" });
+    expect(controller.picker?.title).toBe("Would delete 3 sessions (3.0 MB)?");
+    choose(controller, "/prune period last-week apply");
+    await flush();
+    expect(cli.ran(apply)).toBe(true);
+    expect(controller.currentAlert).toMatchObject({ variant: "success", title: "Deleted 3 sessions (3.0 MB)" });
+  });
+
+  it("Cancel deletes nothing", async () => {
+    const { controller, cli } = setup();
+    controller.state.sessionId = "current-1";
+    cli.json(dryRun, plan(false, 2));
+    await run(controller, "/prune last-week");
+    choose(controller, "/prune cancel");
+    await flush();
+    expect(cli.calls.some((call) => call.includes("--apply"))).toBe(false);
+    expect(controller.currentAlert).toMatchObject({ title: "Prune cancelled" });
+  });
+
+  it("passes relative and absolute windows through and omits --keep without a saved session", async () => {
+    const { controller, cli } = setup();
+    const args = "session prune --sessions --older-than 30d --before 2026-11-01 --json";
+    cli.json(args, plan(false, 0));
+    await run(controller, "/prune older-than 30d before 2026-11-01");
+    expect(cli.ran(args)).toBe(true);
+  });
+
+  it("rejects unknown words and flag-like values without calling the CLI", async () => {
+    const { controller, cli } = setup();
+    await run(controller, "/prune everything");
+    expect(controller.currentAlert).toMatchObject({ variant: "warning", title: "Usage" });
+    await run(controller, "/prune older-than --apply");
+    expect(controller.currentAlert?.body).toContain("needs a value");
+    expect(cli.calls).toHaveLength(0);
+  });
+
+  it("surfaces the CLI's validation error", async () => {
+    const { controller, cli } = setup();
+    cli.fail("session prune --sessions --before 2026-02-31 --json", "--before must be a date like 2026-11-01 or an ISO timestamp (got \"2026-02-31\").");
+    await run(controller, "/prune before 2026-02-31");
+    expect(controller.currentAlert).toMatchObject({ variant: "error", title: "/prune" });
+    expect(controller.currentAlert?.body).toContain("--before must be a date");
+  });
+
+  it("reports per-target failures from an apply that exited non-zero", async () => {
+    const { controller, cli } = setup();
+    cli.responses.set("session prune --sessions --period today --apply --json", {
+      stdout: JSON.stringify(plan(true, 1, { failures: [{ path: "/x/s9", error: "EACCES" }] })),
+      stderr: "",
+      exitCode: 1
+    });
+    await run(controller, "/prune today apply");
+    expect(controller.currentAlert).toMatchObject({ variant: "error", title: "Deleted 1 session with 1 failure" });
+    expect(controller.currentAlert?.body).toContain("EACCES");
+  });
+});

@@ -158,6 +158,7 @@ Inside the TUI:
 /rewind latest|<checkpoint-id>
 /compact [preview|on|off|status]
 /export [path]
+/prune [last-week|older-than 30d|before YYYY-MM-DD ...] [apply] # delete sessions from a period; see crewcoder-agent/docs/SESSION_CLEANUP.md
 /task status|on|off|list|add|done # on/off apply only to this TUI instance
 /approve
 /approve-plan

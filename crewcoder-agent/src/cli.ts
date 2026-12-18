@@ -45,7 +45,7 @@ import { isTrustTier, type TrustTier } from "./core/trust.js";
 import { saveSession, type SessionRecord } from "./core/session-store.js";
 import { exportSessionBundle, importSessionBundle, SessionBundleError } from "./core/session-bundle.js";
 import { listSessionSummaries } from "./core/session-admin.js";
-import { formatPruneBytes, planSessionPrune } from "./core/session-prune.js";
+import { formatPruneBytes, planSessionPrune, PRUNE_PERIODS, resolvePruneWindow } from "./core/session-prune.js";
 import { addSessionExternalDirectory, removeSessionExternalDirectory, setSessionExternalDirectories, validateExternalDirectories } from "./core/external-directories.js";
 import { listSessionCheckpoints, previewSessionCheckpointRestore, restoreSessionCheckpoint } from "./core/session-checkpoints.js";
 import type { ApprovalMode } from "./core/approval.js";
@@ -434,31 +434,50 @@ session.command("show")
 session.command("prune")
   .description("Report or reclaim disk used by the session store. Dry run unless --apply.")
   .option("--artifacts", "Leftover files in session directories (default when no category is given)")
-  .option("--checkpoints", "Checkpoint snapshots for sessions older than --older-than")
-  .option("--sessions", "Whole session directories older than --older-than")
-  .option("--older-than <days>", "Age threshold; required for --checkpoints and --sessions")
+  .option("--checkpoints", "Checkpoint snapshots for sessions started inside the time window")
+  .option("--sessions", "Whole session directories started inside the time window")
+  .option("--older-than <age>", "Started more than this long ago: 30 (days), 12h, 30d, 2w, 6mo, 1y")
+  .option("--newer-than <age>", "Started within this long ago: 12h, 7d, 2w, ...")
+  .option("--before <date>", "Started before this date (YYYY-MM-DD local midnight, or ISO timestamp)")
+  .option("--after <date>", "Started on or after this date (YYYY-MM-DD local midnight, or ISO timestamp)")
+  .option("--period <name>", `Named local-time period: ${PRUNE_PERIODS.join(", ")}`)
   .option("--keep <id>", "Session id to leave untouched (repeatable)", collectDirectoryPath, [])
   .option("--apply", "Actually delete. Without this the command only reports.")
   .option("--json", "Output raw JSON")
-  .action(async (options: { artifacts?: boolean; checkpoints?: boolean; sessions?: boolean; olderThan?: string; keep?: string[]; apply?: boolean; json?: boolean }) => {
-    const olderThanDays = options.olderThan === undefined ? undefined : Number(options.olderThan);
-    if (olderThanDays !== undefined && (!Number.isFinite(olderThanDays) || olderThanDays <= 0)) {
-      console.error(pc.red("--older-than must be a positive number of days."));
+  .addHelpText("after", `
+A time window is required for --checkpoints and --sessions. Window options combine
+(the narrowest overlap wins). Sessions written to in the last 10 minutes are skipped.
+
+Examples:
+  crewcoder session prune --sessions --older-than 90d
+  crewcoder session prune --sessions --period last-month --apply
+  crewcoder session prune --sessions --after 2026-11-01 --before 2026-12-01
+  crewcoder session prune --sessions --newer-than 2d --apply`)
+  .action(async (options: { artifacts?: boolean; checkpoints?: boolean; sessions?: boolean; olderThan?: string; newerThan?: string; before?: string; after?: string; period?: string; keep?: string[]; apply?: boolean; json?: boolean }) => {
+    let plan: Awaited<ReturnType<typeof planSessionPrune>>;
+    try {
+      const window = resolvePruneWindow({ olderThan: options.olderThan, newerThan: options.newerThan, before: options.before, after: options.after, period: options.period });
+      plan = await planSessionPrune({
+        artifacts: options.artifacts,
+        checkpoints: options.checkpoints,
+        sessions: options.sessions,
+        ...window,
+        keep: options.keep,
+        apply: options.apply
+      });
+    } catch (error) {
+      console.error(pc.red(error instanceof Error ? error.message : String(error)));
       process.exitCode = 1;
       return;
     }
-    const plan = await planSessionPrune({
-      artifacts: options.artifacts,
-      checkpoints: options.checkpoints,
-      sessions: options.sessions,
-      olderThanDays,
-      keep: options.keep,
-      apply: options.apply
-    });
     if (options.json) { console.log(JSON.stringify(plan, null, 2)); if (plan.failures.length) process.exitCode = 1; return; }
 
+    const skippedNote = plan.skippedActive.length
+      ? pc.gray(`Skipped ${plan.skippedActive.length} recently active session${plan.skippedActive.length === 1 ? "" : "s"}: ${plan.skippedActive.join(", ")}`)
+      : undefined;
     if (!plan.targets.length && !plan.failures.length) {
       console.log(pc.green(`Nothing to prune (${plan.sessionsScanned} sessions scanned).`));
+      if (skippedNote) console.log(skippedNote);
       return;
     }
     for (const target of plan.targets.slice(0, 20)) {
@@ -468,6 +487,7 @@ session.command("prune")
     if (plan.targets.length > 20) console.log(pc.gray(`  ... and ${plan.targets.length - 20} more`));
     const total = `${formatPruneBytes(plan.totalBytes)} across ${plan.targets.length} target${plan.targets.length === 1 ? "" : "s"}`;
     console.log(plan.applied ? pc.green(`\nReclaimed ${total}.`) : pc.yellow(`\nWould reclaim ${total}. Re-run with --apply to delete.`));
+    if (skippedNote) console.log(skippedNote);
     for (const failure of plan.failures) console.log(pc.red(`  failed: ${failure.path} (${failure.error})`));
     if (plan.failures.length) process.exitCode = 1;
   });

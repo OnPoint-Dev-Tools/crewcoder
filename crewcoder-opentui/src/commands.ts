@@ -25,6 +25,7 @@ export const SLASH_COMMANDS: readonly PaletteCommand[] = [
   command("/compact preview", "Edit the proposed compaction summary, then apply", "Session"),
   command("/compact auto", "Automatic compaction on, off, or status", "Session"),
   command("/export", "Export the session to HTML (default <session>.html)", "Session"),
+  command("/prune", "Delete saved sessions from a time period (dry run, then confirm)", "Session"),
   command("/goal", "Start or check a durable goal", "Session"),
   command("/reload", "Reload CrewCoder config, providers, and workers", "Session"),
   command("/clear", "Clear the conversation from the screen", "Session"),

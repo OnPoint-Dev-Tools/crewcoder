@@ -382,6 +382,7 @@ CrewCoder automatically loads bounded, repository-owned Markdown rules from `.cr
 - Repository instruction layers and path-aware rules: `docs/INSTRUCTION_LAYERS.md`, `docs/REPOSITORY_RULES.md`
 - On-demand user skills: `docs/SKILLS.md`
 - Durable sessions, exact model-turn replay, and search: `docs/SESSION_STORAGE.md`, `docs/REPRODUCIBLE_RUNS_AND_SEARCH.md`
+- Cleaning up sessions by time period (`session prune`, TUI `/prune`): `docs/SESSION_CLEANUP.md`, `docs/SESSION_PRUNE.md`
 - Checkpoints, rewind, compaction, export, and `/why`: `docs/SESSION_CHECKPOINTS.md`, `docs/AUTO_COMPACTION.md`, `docs/SESSION_EXPORT.md`, `docs/WHY_COMMAND.md`
 - Token budgets, stall detection, verification, and CI: `docs/RUNTIME_GUARDRAILS.md`, `docs/CI_RUNS.md`, `docs/CI_INTEGRATIONS.md`
 - Cost ledger and model comparison: `docs/COST_LEDGER.md`, `docs/contributor/MODEL_DIFF.md`

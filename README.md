@@ -118,7 +118,7 @@ Package READMEs:
 ### Runtime core
 
 - **Evented agent loop.** Every turn emits typed JSON events (assistant deltas, thinking deltas, tool calls, approvals, usage, errors) over stdout or SSE, so all frontends share one contract. See [TUI_BACKEND_CONTRACT.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/contributor/TUI_BACKEND_CONTRACT.md).
-- **Durable sessions.** Sessions persist under the CrewCoder home and support resume, branch, prune, export, checkpoints and rewind, search, compaction, and `session why` provenance. See [SESSION_DURABILITY.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/SESSION_DURABILITY.md), [SESSION_CHECKPOINTS.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/SESSION_CHECKPOINTS.md), [AUTO_COMPACTION.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/AUTO_COMPACTION.md).
+- **Durable sessions.** Sessions persist under the CrewCoder home and support resume, branch, prune, export, checkpoints and rewind, search, compaction, and `session why` provenance. Clean up old sessions by time period with `/prune` or `crewcoder session prune`; see [SESSION_CLEANUP.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/SESSION_CLEANUP.md). See [SESSION_DURABILITY.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/SESSION_DURABILITY.md), [SESSION_CHECKPOINTS.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/SESSION_CHECKPOINTS.md), [AUTO_COMPACTION.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/AUTO_COMPACTION.md).
 - **State directory.** `/.crewcoder` (override with `CREWCODER_HOME`, falls back to `~/.crewcoder`) holds `config.json`, `fleet-token`, `sessions/`, `goals/`, `extensions/`, `workers/`, `cache/`, `logs/`.
 - **Modes.** `general` (default coding), `crewcoder` (deliberate clarify, plan, approve, and implement workflow), `plugin` (CrewCode app plugin architect), `extension` (CrewCoder extension architect). See [CREWCODER_MODE.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/CREWCODER_MODE.md) and [EXTENSION_MODE.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/EXTENSION_MODE.md).
 
@@ -225,6 +225,19 @@ crewcoder goal approve
 ```
 
 The TUI exposes the same workflow through `/goal`. Goals survive closing the TUI and pause safely for approvals or recoverable blockers. See [DURABLE_GOALS.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/DURABLE_GOALS.md).
+
+## Cleaning up sessions
+
+Sessions accumulate under `~/.crewcoder/sessions/`. Delete the ones from a period you choose, in the TUI or from a shell:
+
+```sh
+/prune                                                       # in the TUI: pick a period, preview, then confirm
+crewcoder session prune --sessions --period last-month       # preview only
+crewcoder session prune --sessions --older-than 90d --apply  # delete
+crewcoder session prune --sessions --after 2026-11-01 --before 2026-12-01 --apply
+```
+
+Nothing is deleted without confirmation or `--apply`, a time window is always required, and sessions in use (including the one you are in) are skipped. See [SESSION_CLEANUP.md](https://github.com/OnPoint-Dev-Tools/crewcoder/blob/main/crewcoder-agent/docs/SESSION_CLEANUP.md) for every option.
 
 ## Standalone VPS runner
 

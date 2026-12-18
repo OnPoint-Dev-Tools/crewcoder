@@ -6,12 +6,15 @@ import {
   formatBudgetTokens, parseBudgetInput, parseCompactionResult, parseDecisionExplanation, parseGoalRecord,
   parseGoalStartInput, parseReviewSummary, tokenizeGoalCommand, type GoalStartInput
 } from "@onpoint-dev-tools/crewcoder-tui-core/state/command-results";
+import {
+  describePrunePlan, parsePruneCommand, parsePrunePlan, PRUNE_CHOICES, pruneApplyCommand, pruneCliArgs, type PruneCommand
+} from "@onpoint-dev-tools/crewcoder-tui-core/state/session-prune";
 import { effortLevelsForModel } from "@onpoint-dev-tools/crewcoder-tui-core/state/effort-levels";
 import { normalizeTuiMode, type TuiState } from "@onpoint-dev-tools/crewcoder-tui-core/state/tui-store";
 import type { FooterAlert } from "./alert-model.js";
 import { cliOutputAlert, goalsAlert, reviewSummaryAlert, whyAlert } from "./command-format.js";
 import {
-  BUDGET_MENU, CONFIG_TOGGLES, configToggleOn, MEMORY_MENU_EXTRAS, TASK_MENU_EXTRAS, toggleMenu, type ConfigToggle
+  BUDGET_MENU, CONFIG_TOGGLES, configToggleOn, DRAFT_PREFIX, MEMORY_MENU_EXTRAS, TASK_MENU_EXTRAS, toggleMenu, type ConfigToggle
 } from "./commands.js";
 import { cliJson, cliText, errorMessage } from "./crewcoder-cli.js";
 import { HUNK_COMMAND, HUNK_INSTALL_HINT, hunkDiffArgs, type TerminalRun } from "./hunk.js";
@@ -100,6 +103,7 @@ export class CommandRunner {
       "/export": (rest) => this.exportSession(rest),
       "/reload": () => this.reload(),
       "/goal": (rest) => this.goal(rest),
+      "/prune": (rest) => this.prune(rest),
       "/clear": () => this.clear(),
       "/repaint": () => this.repaint(),
       "/redraw": () => this.repaint(),
@@ -180,6 +184,44 @@ export class CommandRunner {
       return;
     }
     await this.cliAlert(name, ["command", "run", id, "--", ...rest.split(/\s+/).filter(Boolean)]);
+  }
+
+  /**
+   * `/prune [window] [apply]`: delete saved sessions from a time period through
+   * `crewcoder session prune --sessions`. Without `apply` it is a dry run followed by
+   * a Cancel / Delete menu; the menu's Delete item is the same window plus `apply`.
+   * The current session is always passed as `--keep`. The agent owns every safety
+   * check; a failed delete still returns JSON (exit 1), so the plan is read first.
+   */
+  private async prune(rest: string): Promise<void> {
+    let command: PruneCommand;
+    try {
+      command = parsePruneCommand(rest);
+    } catch (error) {
+      return this.usage(errorMessage(error));
+    }
+    if (command.kind === "menu") {
+      return this.host.openMenu("Delete sessions from...", [
+        ...PRUNE_CHOICES.map((choice) => ({ id: choice.command, label: choice.label, description: choice.description })),
+        { id: `${DRAFT_PREFIX}/prune `, label: "Custom...", description: "older-than 30d, newer-than 2d, before/after YYYY-MM-DD" }
+      ]);
+    }
+    if (command.kind === "cancel") return this.alert({ variant: "info", title: "Prune cancelled", body: "No sessions were deleted." });
+
+    const result = await this.host.cli.exec(pruneCliArgs(command, this.state.sessionId));
+    let plan: ReturnType<typeof parsePrunePlan>;
+    try {
+      plan = parsePrunePlan(result.stdout);
+    } catch (error) {
+      throw new Error(result.stderr.trim() || errorMessage(error));
+    }
+    const report = describePrunePlan(plan, command.label);
+    this.alert(report);
+    if (command.apply || plan.sessionCount === 0) return;
+    this.host.openMenu(`${report.title}?`, [
+      { id: "/prune cancel", label: "Cancel", description: "Keep every session" },
+      { id: pruneApplyCommand(command), label: `Delete ${plan.sessionCount} session${plan.sessionCount === 1 ? "" : "s"}`, description: `Window: ${command.label}. This cannot be undone.` }
+    ]);
   }
 
   private quit(): void {

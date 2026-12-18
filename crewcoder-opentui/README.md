@@ -156,7 +156,8 @@ Implemented now:
   `/rewind`, `/handoff`, ...), settings switches (`/thinking`, `/identity`, `/checkpoints`,
   `/full-access`, `/memory`, `/task`, `/compact auto`), session tools (`/branch [id]`,
   Tab in `/sessions` to branch a saved session and open the branch,
-  `/compact`, `/compact preview` with a summary editor, `/export`, `/goal`, `/reload`,
+  `/compact`, `/compact preview` with a summary editor, `/export`, `/prune` (delete sessions
+  from a time period; see [SESSION_CLEANUP.md](../crewcoder-agent/docs/SESSION_CLEANUP.md)), `/goal`, `/reload`,
   `/clear`), review tools (`/diff`, `/why`, `/review-summary`, `/extensions`, `/teams`), and
   live crews (`/crew <workers> <task>`, `/team <team> <task>`; with tmux installed they
   can run in tmux and keep going after you close CrewCoder; see

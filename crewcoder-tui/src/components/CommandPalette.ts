@@ -33,7 +33,7 @@ export const commandCategories: CommandCategory[] = [
     ["/branch", "Fork this conversation into a new session"], ["/rewind", "Restore workspace files to a checkpoint: /rewind latest|<id>"],
     ["/compact", "Compact the saved session after a run; auto: /compact on|off|status"],
     ["/compact preview", "Preview the proposed compaction summary before applying (alias /compact edit)"],
-    ["/export", "Export the session to self-contained HTML: /export [path]"], ["/reload", "Reload CrewCoder home metadata"],
+    ["/export", "Export the session to self-contained HTML: /export [path]"], ["/prune", "Delete saved sessions from a period: /prune last-week|older-than 30d|before YYYY-MM-DD [apply]"], ["/reload", "Reload CrewCoder home metadata"],
     ["/goal", "Open goal editor; inline: /goal --max-turns N --check-model MODEL --timeout-minutes N <objective>"]
   ] },
   { title: "Settings", commands: [

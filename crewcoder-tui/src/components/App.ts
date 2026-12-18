@@ -22,6 +22,7 @@ const MODE_DESCRIPTIONS: Record<TuiMode, string> = {
   plugin: "CrewCode app plugin architect mode",
   extension: "CrewCoder extension architect mode"
 };
+import { describePrunePlan, parsePruneCommand, parsePrunePlan, PRUNE_CHOICES, pruneApplyCommand, pruneCliArgs, type PruneCommand } from "@onpoint-dev-tools/crewcoder-tui-core/state/session-prune";
 import { branchCrewCoderSession, CrewCoderProcessBridge, execCrewCoderCommand, isCrewCoderRemote, listCrewCoderExtensionRenderers, listCrewCoderLiveUiContributions, listCrewCoderProviders, listCrewCoderSessions, type CrewCoderApprovalMode, type ProviderRecord, type SessionRecord } from "@onpoint-dev-tools/crewcoder-tui-core/bridge/crewcoder-process";
 import { formatBudgetTokens, parseBudgetInput, parseCompactionResult, parseDecisionExplanation, parseGoalRecord, parseGoalStartInput, parseReviewSummary, tokenizeGoalCommand, type GoalStartInput } from "@onpoint-dev-tools/crewcoder-tui-core/state/command-results";
 import { builtinProviderDefaults, resolveProviderRecord } from "@onpoint-dev-tools/crewcoder-tui-core/state/provider-defaults";
@@ -695,6 +696,7 @@ export class App implements Component {
     if (value === "/clear") { this.state.blocks = []; this.forceConversationView = false; return; }
     if (value === "/stop") { this.abortActiveRequest(); return; }
     if (value === "/branch") { void this.branchCurrentSession(); return; }
+    if (value === "/prune" || value.startsWith("/prune ")) { void this.runPruneCommand(value.slice("/prune".length)); return; }
     if (value === "/review-summary" || value === "review-summary") { void this.showReviewSummary(); return; }
     if (value === "/why" || value === "why") { void this.explainLastDecision(); return; }
     if (value === "/rewind" || value === "rewind") { this.openRewindPicker(); return; }
@@ -1729,6 +1731,72 @@ export class App implements Component {
       this.state.blocks.push({ type: "error", text: error instanceof Error ? error.message : String(error) });
     } finally {
       this.state.running = false;
+    }
+  }
+
+  /**
+   * `/prune [window] [apply]`: delete saved sessions from a time period through
+   * `crewcoder session prune --sessions`. Without `apply` it is a dry run followed by
+   * a Cancel / Delete picker. The current session is always passed as `--keep`, and
+   * the agent owns every safety check. A failed delete still prints JSON (exit 1), so
+   * the plan is parsed before stderr is consulted.
+   */
+  private async runPruneCommand(rest: string): Promise<void> {
+    this.forceConversationView = true;
+    let command: PruneCommand;
+    try {
+      command = parsePruneCommand(rest);
+    } catch (error) {
+      this.state.blocks.push({ type: "error", text: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    if (command.kind === "menu") {
+      this.openPanelPopover(new PickerOverlay("Delete sessions from...", [
+        ...PRUNE_CHOICES.map((choice) => ({ label: choice.label, value: choice.command, description: choice.description })),
+        { label: "Custom...", value: "custom", description: "older-than 30d, newer-than 2d, before/after YYYY-MM-DD" }
+      ], (option) => {
+        this.closeActivePopover();
+        if (option.value === "custom") {
+          this.state.input = "/prune ";
+          this.state.inputCursor = this.state.input.length;
+          return;
+        }
+        void this.runPruneCommand(option.value.slice("/prune".length));
+      }), PRUNE_CHOICES.length + 5);
+      this.repaint?.();
+      return;
+    }
+    if (command.kind === "cancel") {
+      this.state.blocks.push({ type: "system", text: "Prune cancelled. No sessions were deleted." });
+      return;
+    }
+    const runCommand = command;
+    this.state.running = true;
+    try {
+      const { stdout, stderr, exitCode } = await execCrewCoderCommand(pruneCliArgs(runCommand, this.state.sessionId));
+      let plan: ReturnType<typeof parsePrunePlan>;
+      try {
+        plan = parsePrunePlan(stdout);
+      } catch (error) {
+        throw new Error(stderr.trim() || (exitCode !== 0 ? `session prune exited with code ${exitCode}` : error instanceof Error ? error.message : String(error)));
+      }
+      const report = describePrunePlan(plan, runCommand.label);
+      this.state.blocks.push({ type: report.variant === "error" ? "error" : "system", text: `${report.title}\n${report.body}` });
+      if (runCommand.apply || plan.sessionCount === 0) return;
+      const count = `${plan.sessionCount} session${plan.sessionCount === 1 ? "" : "s"}`;
+      this.openPanelPopover(new PickerOverlay(`${report.title}?`, [
+        { label: "Cancel", value: "cancel", description: "Keep every session" },
+        { label: `Delete ${count}`, value: "delete", description: `Window: ${runCommand.label}. This cannot be undone.` }
+      ], (option) => {
+        this.closeActivePopover();
+        if (option.value === "delete") void this.runPruneCommand(pruneApplyCommand(runCommand).slice("/prune".length));
+        else this.state.blocks.push({ type: "system", text: "Prune cancelled. No sessions were deleted." });
+      }), 8);
+    } catch (error) {
+      this.state.blocks.push({ type: "error", text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      this.state.running = false;
+      this.repaint?.();
     }
   }
 
