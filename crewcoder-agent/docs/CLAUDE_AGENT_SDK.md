@@ -26,7 +26,8 @@ installation exposes only a `.cmd` shim. CrewCoder defaults
 approval; an explicitly configured value is preserved.
 
 Model pickers call SDK `supportedModels()` without sending an inference prompt.
-Alias rows include their canonical `resolvedModel` IDs. Executable path and file
+Only versioned IDs are listed: alias rows (`default`, `opus`, `sonnet`, ...)
+collapse into their `resolvedModel`, and the `default` row sets the recommended default. Executable path and file
 changes invalidate the process catalog cache, so native CLI updates are detected
 without maintaining another model allowlist. See [automatic model discovery](PROVIDERS.md#automatic-model-discovery).
 

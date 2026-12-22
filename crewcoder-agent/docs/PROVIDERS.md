@@ -45,8 +45,8 @@ crewcoder run --provider deepseek --model deepseek-reasoner "debug this failure"
 - `claude` calls Agent SDK `supportedModels()` using `CREWCODER_CLAUDE_PATH`, or
   the installed `claude` executable on `PATH`. Discovery and inference use the
   same executable resolver and native authentication. If neither is available,
-  the SDK's bundled executable is used. Claude aliases and their reported
-  canonical model IDs are included. An older SDK bundle can expose fewer models
+  the SDK's bundled executable is used. Only versioned Claude model IDs are
+  listed; aliases such as `opus` collapse into their reported canonical ID. An older SDK bundle can expose fewer models
   than an up-to-date installed Claude Code; the installed CLI takes precedence.
 
 No inference prompt is sent. Claude discovery disables tools, MCP servers,

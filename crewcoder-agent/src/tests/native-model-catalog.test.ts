@@ -137,7 +137,7 @@ describe("native provider model discovery", () => {
     const close = vi.fn();
     queryMock.mockReturnValue({ supportedModels, close });
     const result = await hydrateNativeProviderModels(claude);
-    expect(result.models).toEqual(["sonnet", claude.defaultModel, "future-claude"]);
+    expect(result.models).toEqual([claude.defaultModel, "future-claude"]);
     expect(listProviderModelIds(result)).toEqual(result.models);
     expect(result.defaultModel).toBe(claude.defaultModel);
     expect(result.modelCatalog?.find((model) => model.id === claude.defaultModel)?.contextWindow).toBe(1_000_000);
@@ -153,6 +153,21 @@ describe("native provider model discovery", () => {
     });
     expect(supportedModels).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("lists only versioned Claude ids, collapsing alias rows into their resolved model", async () => {
+    queryMock.mockReturnValue({ close: vi.fn(), supportedModels: vi.fn().mockResolvedValue([
+      { value: "default", resolvedModel: "claude-opus-9-9", displayName: "Default (recommended)" },
+      { value: "opus", resolvedModel: "claude-opus-9-9", displayName: "Opus 9.9" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-9-9", displayName: "Sonnet 9.9" },
+      { value: "claude-opus-9-8", resolvedModel: "claude-opus-9-8", displayName: "Opus 9.8" }
+    ]) });
+    const result = await hydrateNativeProviderModels({ ...claude, defaultModel: "retired-model" });
+    expect(result.models).toEqual(["claude-opus-9-9", "claude-sonnet-9-9", "claude-opus-9-8"]);
+    expect(result.models).not.toContain("opus");
+    expect(result.models).not.toContain("default");
+    expect(result.defaultModel).toBe("claude-opus-9-9");
+    expect(result.modelCatalog?.find((model) => model.id === "claude-opus-9-9")?.title).toBe("Opus 9.9");
   });
 
   it("coalesces concurrent lookups, refreshes after five minutes, and retains the last good catalog on failure", async () => {

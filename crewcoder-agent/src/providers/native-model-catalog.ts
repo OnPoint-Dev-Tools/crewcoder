@@ -118,20 +118,25 @@ function parseCatalog(rows: unknown, claude: boolean): Catalog | undefined {
     if (!row || typeof row !== "object" || Array.isArray(row)) continue;
     const record = row as Record<string, unknown>;
     if (record.hidden === true) { visibleRows--; continue; }
-    const id = modelId(claude ? record.value : record.model ?? record.id);
+    // Claude reports alias rows (default/opus/sonnet/...) whose resolvedModel is the
+    // versioned id. List only versioned ids; aliases collapse into the model they resolve to.
+    const id = claude
+      ? modelId(record.resolvedModel) ?? modelId(record.value)
+      : modelId(record.model ?? record.id);
     if (!id) continue;
-    const title = record.displayName;
+    const recommended = claude && record.value === "default";
+    if (recommended && !defaultModel) defaultModel = id;
+    // The "default" row's title ("Default (recommended)") would mislabel the versioned model.
+    const title = recommended ? undefined : record.displayName;
     const contextWindow = typeof record.contextWindow === "number" && Number.isSafeInteger(record.contextWindow) && record.contextWindow > 0
       ? record.contextWindow : undefined;
     const metadata = {
       ...(typeof title === "string" && title.trim() ? { title: title.trim().slice(0, 256) } : {}),
       ...(contextWindow ? { contextWindow } : {})
     };
-    if (!models.has(id)) models.set(id, { id, ...metadata });
-    // Claude often reports aliases (sonnet/opus). Include the canonical ids too so
-    // explicit saved selections and their known context metadata remain selectable.
-    const resolved = claude ? modelId(record.resolvedModel) : undefined;
-    if (resolved && !models.has(resolved)) models.set(resolved, { id: resolved, ...metadata });
+    const existing = models.get(id);
+    if (!existing) models.set(id, { id, ...metadata });
+    else if (!existing.title && metadata.title) models.set(id, { ...existing, ...metadata });
     if (record.isDefault === true && !defaultModel) defaultModel = id;
   }
   // A valid empty Codex list must clear choices, rather than restore unadvertised models.

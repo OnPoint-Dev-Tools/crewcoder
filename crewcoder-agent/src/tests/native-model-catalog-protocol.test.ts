@@ -33,7 +33,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", (line
     vi.stubEnv("PATH", [home, path.dirname(process.execPath)].join(path.delimiter));
     const provider = builtinProviders.find((entry) => entry.id === "claude")!;
     const result = await hydrateNativeProviderModels(provider);
-    expect(result.models).toEqual(["sonnet", "claude-future-sonnet"]);
+    expect(result.models).toEqual(["claude-future-sonnet"]);
     const requests = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { type: string; request?: { subtype: string } });
     expect(requests.some((request) => request.request?.subtype === "initialize")).toBe(true);
     expect(requests.some((request) => request.type === "user")).toBe(false);
